@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        完全オフライン構成のため android.permission.INTERNET は一切宣言しません。
+        24時間常駐する ForegroundService も使用せず、AlarmManager による単発起動で動作します。
+    -->
+
+    <!-- 正確な時刻での単発アラーム・タイマー起動 (Android 12+) -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- アラーム・スキップ履歴通知の表示 (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- ロック画面上に全画面アラームUIを表示 (Android 14+) -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+    <!-- バイブレーション再生・バイブのみモード -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- 鳴動直前の条件判定（数秒間の単発センサー計測含む）と画面点灯用 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- 端末再起動後にアラームを再スケジュール（イベント駆動・非常駐） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Wi-Fi接続有無のローカル確認（インターネット通信は行いません） -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
+    <!-- 任意: 自宅Wi-Fi(SSID)判定用。未許可時はWi-Fi接続有無のみの判定に自動フォールバック -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- バッテリー最適化の除外リクエスト導線用 (Galaxy / One UI対策) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <application
+        android:name=".PaletteAlarmApp"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.PaletteAlarm">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.PaletteAlarm"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- ロック画面対応の全画面アラーム・タイマー鳴動アクティビティ -->
+        <activity
+            android:name=".alarm.AlarmRingingActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.PaletteAlarm"
+            android:turnScreenOn="true" />
+
+        <!-- AlarmManager から設定時刻に1回だけ呼び出されるレシーバー -->
+        <receiver
+            android:name=".alarm.AlarmReceiver"
+            android:exported="false" />
+
+        <!-- 端末再起動・時刻変更・権限変更時のアラーム再登録レシーバー -->
+        <receiver
+            android:name=".alarm.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
