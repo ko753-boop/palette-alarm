@@ -15,6 +15,7 @@ import com.palettealarm.app.data.model.AudioPlayMode
 import com.palettealarm.app.data.model.BluetoothAudioBehavior
 import com.palettealarm.app.data.model.MismatchAction
 import com.palettealarm.app.data.model.SnoozeStageSlot
+import com.palettealarm.app.data.model.SoundSourceType
 import com.palettealarm.app.data.model.TimerItem
 import com.palettealarm.app.data.model.TriggerOutcome
 import com.palettealarm.app.data.model.VibrationPattern
@@ -129,6 +130,12 @@ class AlarmReceiver : BroadcastReceiver() {
             selectedAudioId = alarm.selectedAudioId
         )
 
+        val effectiveSoundSource = if (snoozeSlot?.overrideAudioUri != null) {
+            SoundSourceType.LOCAL_OR_DEFAULT
+        } else {
+            alarm.soundSource
+        }
+
         dispatchRinging(
             context = context,
             repo = repo,
@@ -139,6 +146,9 @@ class AlarmReceiver : BroadcastReceiver() {
             snoozeCount = snoozeCount,
             snoozeAllowed = alarm.snoozeEnabled && (alarm.snoozeMaxCount <= 0 || snoozeCount < alarm.snoozeMaxCount),
             soundEnabled = alarm.soundEnabled,
+            soundSource = effectiveSoundSource,
+            spotifyUri = alarm.spotifyUri,
+            openRadikoAfterDismiss = alarm.openRadikoAfterDismiss,
             audioUri = audioUri,
             volumePercent = alarm.volumePercent,
             vibrationEnabled = alarm.vibrationEnabled,
@@ -272,6 +282,9 @@ class AlarmReceiver : BroadcastReceiver() {
         snoozeCount: Int,
         snoozeAllowed: Boolean,
         soundEnabled: Boolean,
+        soundSource: SoundSourceType = SoundSourceType.LOCAL_OR_DEFAULT,
+        spotifyUri: String = "",
+        openRadikoAfterDismiss: Boolean = false,
         audioUri: String?,
         volumePercent: Int,
         vibrationEnabled: Boolean,
@@ -330,6 +343,9 @@ class AlarmReceiver : BroadcastReceiver() {
             putExtra(AlarmRingingActivity.EXTRA_THEME_ID, themeId)
             putExtra(AlarmRingingActivity.EXTRA_OVERRIDE_IMAGE_URI, overrideImageUri)
             putExtra(AlarmRingingActivity.EXTRA_PLAY_AUDIO, playAudio)
+            putExtra(AlarmRingingActivity.EXTRA_SOUND_SOURCE, soundSource.name)
+            putExtra(AlarmRingingActivity.EXTRA_SPOTIFY_URI, spotifyUri)
+            putExtra(AlarmRingingActivity.EXTRA_OPEN_RADIKO_AFTER_DISMISS, openRadikoAfterDismiss)
             putExtra(AlarmRingingActivity.EXTRA_AUDIO_URI, audioUri)
             putExtra(AlarmRingingActivity.EXTRA_VOLUME_PERCENT, effectiveVolume)
             putExtra(AlarmRingingActivity.EXTRA_VIBRATE, effectiveVibrate)

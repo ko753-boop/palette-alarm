@@ -267,4 +267,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _toastMessage.value = "履歴をすべて削除しました"
         }
     }
+
+    fun saveSpotifyConfig(config: com.palettealarm.app.data.model.SpotifyAuthConfig) {
+        viewModelScope.launch {
+            repo.updateSpotifyConfig(config)
+            _toastMessage.value = "Spotify連携設定を保存しました"
+        }
+    }
 }

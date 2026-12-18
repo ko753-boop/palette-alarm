@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -21,7 +20,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
@@ -29,26 +30,36 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.palettealarm.app.BuildConfig
 import com.palettealarm.app.alarm.AlarmRingingActivity
+import com.palettealarm.app.alarm.SpotifyAlarmPlayer
+import com.palettealarm.app.alarm.SpotifyCredentialsResolver
 import com.palettealarm.app.data.model.AlarmConditionConfig
+import com.palettealarm.app.data.model.SpotifyAuthConfig
 import com.palettealarm.app.theme.LocalAppThemeTokens
 import com.palettealarm.app.ui.MainViewModel
+import com.palettealarm.app.util.ExternalAppLauncher
 import com.palettealarm.app.util.PermissionHelper
 
 /**
- * 権限設定・バッテリー最適化除外（Galaxy / One UI 対策）・動作確認テスト画面。
+ * 権限設定・Spotify 連携設定（Client ID / Redirect URI）・radiko 外部起動・
+ * バッテリー最適化除外（Galaxy / One UI 対策）・動作確認テスト画面。
  */
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
@@ -57,6 +68,28 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val testResult by viewModel.conditionTestResult.collectAsState()
     val tokens = LocalAppThemeTokens.current
     val context = LocalContext.current
+
+    var clientIdInput by remember(snapshot.spotifyConfig.clientId) {
+        mutableStateOf(snapshot.spotifyConfig.clientId)
+    }
+    var redirectUriInput by remember(snapshot.spotifyConfig.redirectUri) {
+        mutableStateOf(
+            snapshot.spotifyConfig.redirectUri.ifBlank {
+                BuildConfig.SPOTIFY_REDIRECT_URI.ifBlank { SpotifyCredentialsResolver.DEFAULT_REDIRECT_URI }
+            }
+        )
+    }
+
+    val spotifyInstalled = remember {
+        ExternalAppLauncher.isAppInstalled(context, ExternalAppLauncher.SPOTIFY_PACKAGE)
+    }
+    val radikoInstalled = remember {
+        ExternalAppLauncher.isAppInstalled(context, ExternalAppLauncher.RADIKO_PACKAGE)
+    }
+    val spotifySdkInstalled = remember { SpotifyAlarmPlayer.isAppRemoteSdkInstalled() }
+    val effectiveSpotifyCreds = remember(snapshot.spotifyConfig) {
+        SpotifyCredentialsResolver.resolve(snapshot.spotifyConfig)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshPermissions()
@@ -83,13 +116,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "権限・動作チェック",
+            text = "権限・外部連携・動作チェック",
             color = tokens.onBackground,
-            fontSize = 26.sp,
+            fontSize = 24.sp,
             fontWeight = FontWeight.Bold
         )
 
-        // --- 1. 完全オフライン・非・常駐設計の証明カード ---
+        // --- 1. 非・常駐 & ローカル優先設計の説明カード ---
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = tokens.cardSurface.copy(alpha = 0.94f),
@@ -109,13 +142,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "完全オフライン・非・常駐設計",
+                        text = "非・常駐 & オフラインコア設計",
                         color = tokens.onCard,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "INTERNET権限ゼロ・24時間バックグラウンド常駐なし。AlarmManagerが設定時刻に1回だけ起動し、画像・音声・条件判定をすべて端末内で完結します。",
+                        text = "誤爆防止の条件判定・画像着せ替え解析・祝日計算は完全オフラインのまま維持。INTERNET権限はSpotify連携時のみ使用し、再生不可時は5秒以内にローカル音声へ自動フォールバックします。",
                         color = tokens.secondaryText,
                         fontSize = 12.sp
                     )
@@ -123,7 +156,118 @@ fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
 
-        // --- 2. Android 12+ 権限リクエスト導線 ---
+        // --- 2. Spotify 連携設定 & 外部アプリ（Spotify / radiko） ---
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = tokens.cardSurface.copy(alpha = 0.94f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = tokens.primaryAccent)
+                    Text(
+                        text = "Spotify 連携 & radiko 外部起動",
+                        color = tokens.onCard,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = buildString {
+                        append("• Spotify (com.spotify.music): ${if (spotifyInstalled) "インストール済み" else "未インストール"}\n")
+                        append("• Spotify App Remote SDK (AAR): ${if (spotifySdkInstalled) "検出済み（直接制御OK）" else "未配置（Intent起動 + フォールバック）"}\n")
+                        append("• radiko (jp.radiko.Player): ${if (radikoInstalled) "インストール済み" else "未インストール"}")
+                    },
+                    color = tokens.secondaryText,
+                    fontSize = 12.sp
+                )
+
+                OutlinedTextField(
+                    value = clientIdInput,
+                    onValueChange = { clientIdInput = it },
+                    label = { Text("Spotify Client ID") },
+                    placeholder = {
+                        Text(
+                            text = if (BuildConfig.SPOTIFY_CLIENT_ID.isNotBlank()) {
+                                "local.properties から読み込み済み（上書き可）"
+                            } else {
+                                "Spotify Developer Dashboard の Client ID"
+                            },
+                            fontSize = 12.sp
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = redirectUriInput,
+                    onValueChange = { redirectUriInput = it },
+                    label = { Text("Spotify Redirect URI") },
+                    placeholder = { Text(SpotifyCredentialsResolver.DEFAULT_REDIRECT_URI) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "現在の適用値: Client ID = ${if (effectiveSpotifyCreds.clientId.isNotBlank()) "設定済み" else "未設定"} / Redirect URI = ${effectiveSpotifyCreds.redirectUri}",
+                    color = tokens.secondaryText,
+                    fontSize = 11.sp
+                )
+
+                Button(
+                    onClick = {
+                        viewModel.saveSpotifyConfig(
+                            SpotifyAuthConfig(
+                                clientId = clientIdInput.trim(),
+                                redirectUri = redirectUriInput.trim()
+                            )
+                        )
+                    },
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primaryAccent,
+                        contentColor = tokens.onAccent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Spotify連携設定を保存", fontWeight = FontWeight.Bold)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { ExternalAppLauncher.openSpotify(context) },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Spotifyを開く", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { ExternalAppLauncher.openRadiko(context) },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Radio, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("radikoを開く", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // --- 3. Android 12+ 権限リクエスト導線 ---
         Surface(
             shape = RoundedCornerShape(26.dp),
             color = tokens.cardSurface.copy(alpha = 0.94f),
@@ -192,7 +336,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
 
-        // --- 3. バッテリー最適化の除外設定（Galaxy / One UI 対策） ---
+        // --- 4. バッテリー最適化の除外設定（Galaxy / One UI 対策） ---
         Surface(
             shape = RoundedCornerShape(26.dp),
             color = tokens.cardSurface.copy(alpha = 0.94f),
@@ -274,7 +418,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
 
-        // --- 4. 動作確認ツール ---
+        // --- 5. 動作確認ツール ---
         Surface(
             shape = RoundedCornerShape(26.dp),
             color = tokens.cardSurface.copy(alpha = 0.94f),

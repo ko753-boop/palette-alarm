@@ -61,35 +61,62 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.palettealarm.app.alarm.AlarmMediaController
 import com.palettealarm.app.alarm.ConditionEvaluationResult
+import com.palettealarm.app.alarm.SpotifyAlarmPlayer
+import com.palettealarm.app.alarm.SpotifyUriParser
 import com.palettealarm.app.data.model.AlarmItem
 import com.palettealarm.app.data.model.AudioFileItem
 import com.palettealarm.app.data.model.AudioPlayMode
 import com.palettealarm.app.data.model.SnoozeStageSlot
+import com.palettealarm.app.data.model.SoundSourceType
 import com.palettealarm.app.data.model.ThemePreset
 import com.palettealarm.app.data.model.VibrationPattern
 import com.palettealarm.app.theme.LocalAppThemeTokens
+import com.palettealarm.app.util.ExternalAppLauncher
 import com.palettealarm.app.util.UriMediaHelper
 import kotlin.math.roundToInt
 
 /**
  * サウンド詳細設定ダイアログ:
- * SAF経由で複数ローカル音声(MP3/WAV/OGG等)を登録し、固定再生・ランダム再生・音量を設定。
+ * - 「ローカル音声 / 標準音」または「Spotify」を選択可能
+ * - Spotify 選択時は共有URL/URIを貼り付けて自動変換し、あわせてフォールバック用ローカル音声も設定可能
  */
 @Composable
 fun SoundSettingsDialog(
+    soundSource: SoundSourceType,
+    spotifyUri: String,
+    spotifyLabel: String,
     audioFiles: List<AudioFileItem>,
     selectedAudioId: String?,
     playMode: AudioPlayMode,
     volumePercent: Int,
     onImportAudio: (Uri) -> AudioFileItem,
-    onSave: (List<AudioFileItem>, String?, AudioPlayMode, Int) -> Unit,
+    onSave: (
+        soundSource: SoundSourceType,
+        spotifyUri: String,
+        spotifyLabel: String,
+        audioFiles: List<AudioFileItem>,
+        selectedAudioId: String?,
+        playMode: AudioPlayMode,
+        volumePercent: Int
+    ) -> Unit,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalAppThemeTokens.current
+    val context = LocalContext.current
+
+    var localSource by remember { mutableStateOf(soundSource) }
+    var rawSpotifyInput by remember { mutableStateOf(spotifyUri) }
+    var localSpotifyLabel by remember { mutableStateOf(spotifyLabel) }
     var localFiles by remember { mutableStateOf(audioFiles) }
     var localSelectedId by remember { mutableStateOf(selectedAudioId) }
     var localPlayMode by remember { mutableStateOf(playMode) }
     var localVolume by remember { mutableIntStateOf(volumePercent) }
+
+    val parsedSpotify = remember(rawSpotifyInput) { SpotifyUriParser.parse(rawSpotifyInput) }
+    val spotifyInstalled = remember {
+        ExternalAppLauncher.isAppInstalled(context, ExternalAppLauncher.SPOTIFY_PACKAGE)
+    }
+    val sdkBundled = remember { SpotifyAlarmPlayer.isAppRemoteSdkInstalled() }
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -116,11 +143,109 @@ fun SoundSettingsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 500.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("再生方式", color = tokens.secondaryText, fontSize = 13.sp)
+                Text("音源ソース", color = tokens.secondaryText, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SoundSourceType.entries.forEach { source ->
+                        FilterChip(
+                            selected = localSource == source,
+                            onClick = { localSource = source },
+                            label = { Text(source.label, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tokens.primaryAccent.copy(alpha = 0.22f),
+                                selectedLabelColor = tokens.primaryAccent
+                            )
+                        )
+                    }
+                }
+
+                if (localSource == SoundSourceType.SPOTIFY) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = tokens.elevatedSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Spotify 曲・アルバム・プレイリスト",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = tokens.onCard
+                            )
+                            OutlinedTextField(
+                                value = rawSpotifyInput,
+                                onValueChange = { rawSpotifyInput = it },
+                                label = { Text("共有URL または Spotify URI", fontSize = 12.sp) },
+                                placeholder = {
+                                    Text("https://open.spotify.com/track/... または spotify:playlist:...", fontSize = 11.sp)
+                                },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            if (parsedSpotify != null) {
+                                Text(
+                                    text = "変換済みURI: ${parsedSpotify.canonicalUri} (${parsedSpotify.contentType.japaneseLabel})",
+                                    color = tokens.successAccent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            } else if (rawSpotifyInput.isNotBlank()) {
+                                Text(
+                                    text = "有効な Spotify の曲・アルバム・プレイリスト URL/URI を入力してください。",
+                                    color = tokens.dangerAccent,
+                                    fontSize = 11.sp
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = localSpotifyLabel,
+                                onValueChange = { localSpotifyLabel = it },
+                                label = { Text("表示メモ（任意: 例 朝のプレイリスト）", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Text(
+                                text = buildString {
+                                    append("Spotifyアプリ: ${if (spotifyInstalled) "検出済み" else "未インストール"} / ")
+                                    append("App Remote SDK: ${if (sdkBundled) "配置済み" else "未配置 (Intent起動+フォールバック)"}")
+                                },
+                                color = tokens.secondaryText,
+                                fontSize = 11.sp
+                            )
+
+                            OutlinedButton(
+                                onClick = {
+                                    ExternalAppLauncher.openSpotify(
+                                        context = context,
+                                        spotifyUri = parsedSpotify?.canonicalUri
+                                    )
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Spotifyを開いて共有リンクをコピー", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = tokens.divider)
+                    Text(
+                        text = "フォールバック用ローカル音声（オフライン・認証失敗・5秒タイムアウト時に自動再生）",
+                        color = tokens.primaryAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Text("ローカル再生方式", color = tokens.secondaryText, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AudioPlayMode.entries.forEach { mode ->
                         FilterChip(
@@ -230,7 +355,21 @@ fun SoundSettingsDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(localFiles, localSelectedId, localPlayMode, localVolume) },
+                onClick = {
+                    val normalizedUri = parsedSpotify?.canonicalUri ?: rawSpotifyInput.trim()
+                    val autoLabel = localSpotifyLabel.trim().ifBlank {
+                        parsedSpotify?.summaryLabel.orEmpty()
+                    }
+                    onSave(
+                        localSource,
+                        normalizedUri,
+                        autoLabel,
+                        localFiles,
+                        localSelectedId,
+                        localPlayMode,
+                        localVolume
+                    )
+                },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = tokens.primaryAccent,
                     contentColor = tokens.onAccent

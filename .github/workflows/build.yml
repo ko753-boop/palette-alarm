@@ -1,4 +1,4 @@
-name: Build Debug APK and Run Tests
+name: Build Debug APK and Publish Release
 
 on:
   push:
@@ -8,6 +8,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-debug-apk-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-and-test:
@@ -34,8 +38,38 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
+      - name: Verify APK exists
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Error: $APK_PATH not found"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: palette-alarm-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish Debug APK to GitHub Releases (latest)
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-debug"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TITLE="Palette Alarm Debug APK (Build #${{ github.run_number }} / ${SHORT_SHA})"
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          NOTES="Automated debug APK build from commit ${GITHUB_SHA}."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${APK_PATH}#app-debug.apk" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "${APK_PATH}#app-debug.apk" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi

@@ -2,9 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-        完全オフライン構成のため android.permission.INTERNET は一切宣言しません。
+        外部連携（Spotify App Remote 再生・認証）のため INTERNET 権限を宣言します。
+        誤爆防止の端末状態判定・画像カラー解析・祝日判定・履歴保存はすべてオフラインのまま完結します。
         24時間常駐する ForegroundService も使用せず、AlarmManager による単発起動で動作します。
     -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- 正確な時刻での単発アラーム・タイマー起動 (Android 12+) -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -24,7 +26,7 @@
     <!-- 端末再起動後にアラームを再スケジュール（イベント駆動・非常駐） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Wi-Fi接続有無のローカル確認（インターネット通信は行いません） -->
+    <!-- Wi-Fi接続有無およびネットワーク状態のローカル確認 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
@@ -34,6 +36,16 @@
 
     <!-- バッテリー最適化の除外リクエスト導線用 (Galaxy / One UI対策) -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Android 11+ パッケージ可視性: Spotify / radiko 公式アプリの検出・起動用 -->
+    <queries>
+        <package android:name="com.spotify.music" />
+        <package android:name="jp.radiko.Player" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="spotify" />
+        </intent>
+    </queries>
 
     <application
         android:name=".PaletteAlarmApp"
@@ -47,11 +59,21 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.PaletteAlarm"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Spotify 認証 Redirect URI 受け取り用 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="callback"
+                    android:scheme="palettealarm" />
             </intent-filter>
         </activity>
 

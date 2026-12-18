@@ -1,8 +1,22 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun localPropOrEmpty(key: String, defaultValue: String = ""): String {
+    val raw = localProps.getProperty(key) ?: System.getenv(key) ?: defaultValue
+    return raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
 }
 
 android {
@@ -13,10 +27,22 @@ android {
         applicationId = "com.palettealarm.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // local.properties または環境変数から Spotify 連携設定を注入（未設定時はアプリ内設定画面で入力可能）
+        buildConfigField(
+            "String",
+            "SPOTIFY_CLIENT_ID",
+            "\"${localPropOrEmpty("SPOTIFY_CLIENT_ID")}\""
+        )
+        buildConfigField(
+            "String",
+            "SPOTIFY_REDIRECT_URI",
+            "\"${localPropOrEmpty("SPOTIFY_REDIRECT_URI", "palettealarm://callback")}\""
+        )
     }
 
     buildTypes {
@@ -41,6 +67,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -51,6 +78,11 @@ android {
 }
 
 dependencies {
+    // Spotify App Remote SDK の AAR を app/libs/ に配置すると自動的に読み込まれます（未配置でもビルド可能）
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+    // Spotify App Remote SDK (AAR) 実行時の内部依存 (Gson)
+    implementation("com.google.code.gson:gson:2.10.1")
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

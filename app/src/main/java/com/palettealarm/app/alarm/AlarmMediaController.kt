@@ -9,10 +9,13 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import com.palettealarm.app.data.model.SoundSourceType
+import com.palettealarm.app.data.model.SpotifyAuthConfig
 import com.palettealarm.app.data.model.VibrationPattern
 
 /**
- * 鳴動中のみ音声とバイブレーションを再生し、停止・スヌーズ時に即座に解放するコントローラ。
+ * 鳴動中のみ音声（ローカル / 標準 / Spotify）とバイブレーションを再生し、
+ * 停止・スヌーズ時に即座に解放・一時停止するコントローラ。
  * 常駐サービスは一切保持しません。
  */
 object AlarmMediaController {
@@ -28,22 +31,55 @@ object AlarmMediaController {
         vibrate: Boolean,
         vibrationPattern: VibrationPattern
     ) {
-        stopAll()
+        stopAll(context)
 
         if (playAudio) {
-            val targetUri = audioUriString
-                ?.takeIf { it.isNotBlank() }
-                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-
-            if (targetUri != null) {
-                startPlayer(context.applicationContext, targetUri, volumePercent)
-            }
+            startLocalAudio(context.applicationContext, audioUriString, volumePercent)
         }
 
         if (vibrate) {
             startVibrationLoop(context.applicationContext, vibrationPattern)
+        }
+    }
+
+    /**
+     * サウンドソース（ローカル または Spotify）に応じて鳴動を開始します。
+     * Spotify 指定時は App Remote SDK (AAR配置時) で再生を試行し、
+     * 未接続・未インストール・認証エラー・5秒タイムアウト時は自動的にローカル/標準音声へフォールバックします。
+     */
+    fun startRingingWithSource(
+        context: Context,
+        playAudio: Boolean,
+        soundSource: SoundSourceType,
+        spotifyUri: String?,
+        spotifyAuthConfig: SpotifyAuthConfig,
+        fallbackAudioUriString: String?,
+        volumePercent: Int,
+        vibrate: Boolean,
+        vibrationPattern: VibrationPattern,
+        onStatusChanged: (String) -> Unit = {}
+    ) {
+        stopAll(context)
+
+        if (vibrate) {
+            startVibrationLoop(context.applicationContext, vibrationPattern)
+        }
+
+        if (!playAudio) return
+
+        if (soundSource == SoundSourceType.SPOTIFY && !spotifyUri.isNullOrBlank()) {
+            SpotifyAlarmPlayer.startSpotifyOrFallback(
+                context = context.applicationContext,
+                rawSpotifyUri = spotifyUri,
+                savedAuthConfig = spotifyAuthConfig,
+                timeoutMs = SpotifyAlarmPlayer.DEFAULT_TIMEOUT_MS,
+                onStatusChanged = onStatusChanged,
+                onFallbackToLocal = {
+                    startLocalAudio(context.applicationContext, fallbackAudioUriString, volumePercent)
+                }
+            )
+        } else {
+            startLocalAudio(context.applicationContext, fallbackAudioUriString, volumePercent)
         }
     }
 
@@ -58,7 +94,8 @@ object AlarmMediaController {
         playVibrateOnlyPulse(context, pattern)
     }
 
-    fun stopAll() {
+    fun stopAll(context: Context? = null) {
+        SpotifyAlarmPlayer.stopPlayback(context)
         runCatching {
             mediaPlayer?.stop()
         }
@@ -69,12 +106,28 @@ object AlarmMediaController {
         stopVibration()
     }
 
+    private fun startLocalAudio(context: Context, audioUriString: String?, volumePercent: Int) {
+        val targetUri = audioUriString
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+        if (targetUri != null) {
+            startPlayer(context, targetUri, volumePercent)
+        }
+    }
+
     private fun stopVibration() {
         runCatching { activeVibrator?.cancel() }
         activeVibrator = null
     }
 
     private fun startPlayer(context: Context, uri: Uri, volumePercent: Int) {
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
+        mediaPlayer = null
+
         val gain = (volumePercent.coerceIn(5, 100) / 100f)
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)

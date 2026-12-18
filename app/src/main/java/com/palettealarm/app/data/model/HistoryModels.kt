@@ -38,6 +38,12 @@ data class AlarmHistoryEntry(
 )
 
 @Serializable
+data class SpotifyAuthConfig(
+    val clientId: String = "",
+    val redirectUri: String = ""
+)
+
+@Serializable
 data class AppSnapshot(
     val alarms: List<AlarmItem> = defaultInitialAlarms(),
     val timers: List<TimerItem> = defaultInitialTimers(),
@@ -45,7 +51,8 @@ data class AppSnapshot(
     val activeThemeId: String = ThemePreset.DEFAULT_GALAXY_DARK_ID,
     val alarmGroups: List<String> = AlarmItem.DEFAULT_GROUPS,
     val history: List<AlarmHistoryEntry> = emptyList(),
-    val savedHomeWifiSsids: List<String> = emptyList()
+    val savedHomeWifiSsids: List<String> = emptyList(),
+    val spotifyConfig: SpotifyAuthConfig = SpotifyAuthConfig()
 ) {
     fun resolveTheme(themeId: String?): ThemePreset {
         if (themeId != null) {

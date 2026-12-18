@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -82,6 +83,7 @@ import com.palettealarm.app.theme.ThemeAmbientBackground
 import com.palettealarm.app.ui.MainViewModel
 import com.palettealarm.app.ui.components.AlarmTimeWheelPicker
 import com.palettealarm.app.ui.components.PhoneMockupBackgroundPreview
+import com.palettealarm.app.util.ExternalAppLauncher
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.roundToInt
@@ -356,6 +358,47 @@ fun AlarmEditorScreen(
 
                         HorizontalDivider(color = tokens.divider)
 
+                        // --- radiko 連携（停止後に公式アプリを外部起動するON/OFFトグル） ---
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    draft = draft.copy(openRadikoAfterDismiss = !draft.openRadikoAfterDismiss)
+                                }
+                                .padding(vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "停止後に radiko を起動",
+                                    color = tokens.onCard,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "アラーム停止時に公式アプリ (jp.radiko.Player) を起動",
+                                    color = tokens.secondaryText,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            TextButton(onClick = { ExternalAppLauncher.openRadiko(context) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Radio,
+                                    contentDescription = null,
+                                    tint = tokens.primaryAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                Text("開く", color = tokens.primaryAccent, fontSize = 12.sp)
+                            }
+                            OneUiSwitch(
+                                checked = draft.openRadikoAfterDismiss,
+                                onCheckedChange = { draft = draft.copy(openRadikoAfterDismiss = it) }
+                            )
+                        }
+
+                        HorizontalDivider(color = tokens.divider)
+
                         // --- アラームの背景（縦長スマホ型プレビューサムネイル） ---
                         Column(
                             modifier = Modifier
@@ -436,7 +479,9 @@ fun AlarmEditorScreen(
                                             themeId = resolvedTheme.id,
                                             timeLabel = draft.formattedTime(),
                                             alarmName = draft.name,
-                                            audioUri = selectedAudio
+                                            audioUri = selectedAudio,
+                                            soundSource = draft.soundSource,
+                                            spotifyUri = draft.spotifyUri
                                         )
                                     )
                                 },
@@ -852,13 +897,19 @@ fun AlarmEditorScreen(
 
     if (showSoundDialog) {
         SoundSettingsDialog(
+            soundSource = draft.soundSource,
+            spotifyUri = draft.spotifyUri,
+            spotifyLabel = draft.spotifyLabel,
             audioFiles = draft.audioFiles,
             selectedAudioId = draft.selectedAudioId,
             playMode = draft.audioPlayMode,
             volumePercent = draft.volumePercent,
             onImportAudio = { uri -> viewModel.importAudioFile(uri) },
-            onSave = { files, selectedId, mode, vol ->
+            onSave = { source, spUri, spLabel, files, selectedId, mode, vol ->
                 draft = draft.copy(
+                    soundSource = source,
+                    spotifyUri = spUri,
+                    spotifyLabel = spLabel,
                     audioFiles = files,
                     selectedAudioId = selectedId,
                     audioPlayMode = mode,

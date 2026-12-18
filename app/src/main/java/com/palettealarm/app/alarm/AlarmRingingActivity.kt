@@ -30,6 +30,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AlarmOff
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.palettealarm.app.PaletteAlarmApp
+import com.palettealarm.app.data.model.SoundSourceType
+import com.palettealarm.app.data.model.SpotifyAuthConfig
 import com.palettealarm.app.data.model.ThemePreset
 import com.palettealarm.app.data.model.VibrationPattern
 import com.palettealarm.app.theme.LocalAppThemeTokens
@@ -60,6 +64,7 @@ import com.palettealarm.app.theme.RingingRippleOverlay
 import com.palettealarm.app.theme.ThemeAmbientBackground
 import com.palettealarm.app.ui.components.CroppedThemeImage
 import com.palettealarm.app.ui.components.ThemeClockDisplay
+import com.palettealarm.app.util.ExternalAppLauncher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
@@ -68,8 +73,9 @@ import java.util.Locale
 
 /**
  * ロック画面上にも表示可能な全画面アラーム・タイマー鳴動画面。
- * 着せ替えテーマ・抽出カラー・波紋Canvas演出・スヌーズ別画像/テーマ切り替えに対応し、
- * プレビューモードでも同じUIを実機で確認できます。
+ * - Spotify App Remote SDK (未配置時はIntent+ローカルフォールバック) 再生と5秒タイムアウト切替
+ * - ストップ押下時の Spotify 一時停止指示および停止後 radiko 自動起動オプション
+ * - 「Spotifyを開く」「radikoを開く」補助ボタンを配置
  */
 class AlarmRingingActivity : ComponentActivity() {
 
@@ -77,6 +83,8 @@ class AlarmRingingActivity : ComponentActivity() {
     private var alarmId: String = ""
     private var snoozeCount: Int = 0
     private var isTimer: Boolean = false
+    private var openRadikoAfterDismiss: Boolean = false
+    private var playbackStatusState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +95,7 @@ class AlarmRingingActivity : ComponentActivity() {
         alarmId = intent.getStringExtra(EXTRA_ALARM_ID).orEmpty()
         snoozeCount = intent.getIntExtra(EXTRA_SNOOZE_COUNT, 0)
         isTimer = intent.getBooleanExtra(EXTRA_IS_TIMER, false)
+        openRadikoAfterDismiss = intent.getBooleanExtra(EXTRA_OPEN_RADIKO_AFTER_DISMISS, false)
 
         val alarmName = intent.getStringExtra(EXTRA_ALARM_NAME) ?: "アラーム"
         val timeLabel = intent.getStringExtra(EXTRA_TIME_LABEL) ?: "07:00"
@@ -94,6 +103,10 @@ class AlarmRingingActivity : ComponentActivity() {
         val themeId = intent.getStringExtra(EXTRA_THEME_ID)
         val overrideImageUri = intent.getStringExtra(EXTRA_OVERRIDE_IMAGE_URI)
         val playAudio = intent.getBooleanExtra(EXTRA_PLAY_AUDIO, !isPreview)
+        val soundSourceName = intent.getStringExtra(EXTRA_SOUND_SOURCE) ?: SoundSourceType.LOCAL_OR_DEFAULT.name
+        val soundSource = runCatching { SoundSourceType.valueOf(soundSourceName) }
+            .getOrDefault(SoundSourceType.LOCAL_OR_DEFAULT)
+        val spotifyUri = intent.getStringExtra(EXTRA_SPOTIFY_URI).orEmpty()
         val audioUri = intent.getStringExtra(EXTRA_AUDIO_URI)
         val volumePercent = intent.getIntExtra(EXTRA_VOLUME_PERCENT, 75)
         val vibrate = intent.getBooleanExtra(EXTRA_VIBRATE, !isPreview)
@@ -102,25 +115,38 @@ class AlarmRingingActivity : ComponentActivity() {
             .getOrDefault(VibrationPattern.BASIC_CALL)
         val btBanner = intent.getStringExtra(EXTRA_BT_BANNER)
 
+        val app = application as PaletteAlarmApp
+
         if (!isPreview) {
-            AlarmMediaController.startRinging(
-                context = this,
-                playAudio = playAudio,
-                audioUriString = audioUri,
-                volumePercent = volumePercent,
-                vibrate = vibrate,
-                vibrationPattern = vibrationPattern
-            )
+            lifecycleScope.launch {
+                val snapshot = app.repository.getSnapshot()
+                AlarmMediaController.startRingingWithSource(
+                    context = this@AlarmRingingActivity,
+                    playAudio = playAudio,
+                    soundSource = soundSource,
+                    spotifyUri = spotifyUri,
+                    spotifyAuthConfig = snapshot.spotifyConfig,
+                    fallbackAudioUriString = audioUri,
+                    volumePercent = volumePercent,
+                    vibrate = vibrate,
+                    vibrationPattern = vibrationPattern,
+                    onStatusChanged = { status ->
+                        playbackStatusState.value = status
+                    }
+                )
+            }
         }
 
-        val app = application as PaletteAlarmApp
         setContent {
             var themePreset by remember { mutableStateOf(ThemePreset.builtInPresets().first()) }
+            var spotifyConfig by remember { mutableStateOf(SpotifyAuthConfig()) }
             var previewAudioPlaying by remember { mutableStateOf(false) }
+            val playbackStatus by playbackStatusState
 
             LaunchedEffect(themeId) {
                 val snapshot = app.repository.getSnapshot()
                 themePreset = snapshot.resolveTheme(themeId)
+                spotifyConfig = snapshot.spotifyConfig
             }
 
             PaletteAlarmTheme(themePreset = themePreset) {
@@ -133,22 +159,40 @@ class AlarmRingingActivity : ComponentActivity() {
                     isPreview = isPreview,
                     overrideImageUri = overrideImageUri,
                     btBanner = btBanner,
+                    playbackStatus = playbackStatus,
+                    openRadikoAfterDismiss = openRadikoAfterDismiss,
                     previewAudioPlaying = previewAudioPlaying,
                     onTogglePreviewAudio = {
                         if (previewAudioPlaying) {
-                            AlarmMediaController.stopAll()
+                            AlarmMediaController.stopAll(this@AlarmRingingActivity)
+                            playbackStatusState.value = null
                             previewAudioPlaying = false
                         } else {
-                            AlarmMediaController.startRinging(
-                                context = this,
+                            AlarmMediaController.startRingingWithSource(
+                                context = this@AlarmRingingActivity,
                                 playAudio = true,
-                                audioUriString = audioUri,
+                                soundSource = soundSource,
+                                spotifyUri = spotifyUri,
+                                spotifyAuthConfig = spotifyConfig,
+                                fallbackAudioUriString = audioUri,
                                 volumePercent = 45,
                                 vibrate = true,
-                                vibrationPattern = vibrationPattern
+                                vibrationPattern = vibrationPattern,
+                                onStatusChanged = { status ->
+                                    playbackStatusState.value = status
+                                }
                             )
                             previewAudioPlaying = true
                         }
+                    },
+                    onOpenSpotify = {
+                        ExternalAppLauncher.openSpotify(
+                            context = this@AlarmRingingActivity,
+                            spotifyUri = spotifyUri.ifBlank { null }
+                        )
+                    },
+                    onOpenRadiko = {
+                        ExternalAppLauncher.openRadiko(this@AlarmRingingActivity)
                     },
                     onSnooze = { handleSnooze() },
                     onDismiss = { handleDismiss() }
@@ -168,7 +212,7 @@ class AlarmRingingActivity : ComponentActivity() {
     }
 
     private fun handleSnooze() {
-        AlarmMediaController.stopAll()
+        AlarmMediaController.stopAll(this)
         if (!isPreview && !isTimer && alarmId.isNotBlank()) {
             AlarmNotificationHelper.cancelRingingNotification(this)
             val app = application as PaletteAlarmApp
@@ -185,15 +229,18 @@ class AlarmRingingActivity : ComponentActivity() {
     }
 
     private fun handleDismiss() {
-        AlarmMediaController.stopAll()
+        AlarmMediaController.stopAll(this)
         if (!isPreview) {
             AlarmNotificationHelper.cancelRingingNotification(this)
+            if (openRadikoAfterDismiss) {
+                ExternalAppLauncher.openRadiko(this)
+            }
         }
         finish()
     }
 
     override fun onDestroy() {
-        AlarmMediaController.stopAll()
+        AlarmMediaController.stopAll(this)
         if (!isPreview) {
             AlarmNotificationHelper.cancelRingingNotification(this)
         }
@@ -210,6 +257,9 @@ class AlarmRingingActivity : ComponentActivity() {
         const val EXTRA_THEME_ID = "ring_theme_id"
         const val EXTRA_OVERRIDE_IMAGE_URI = "ring_override_image_uri"
         const val EXTRA_PLAY_AUDIO = "ring_play_audio"
+        const val EXTRA_SOUND_SOURCE = "ring_sound_source"
+        const val EXTRA_SPOTIFY_URI = "ring_spotify_uri"
+        const val EXTRA_OPEN_RADIKO_AFTER_DISMISS = "ring_open_radiko_after_dismiss"
         const val EXTRA_AUDIO_URI = "ring_audio_uri"
         const val EXTRA_VOLUME_PERCENT = "ring_volume_percent"
         const val EXTRA_VIBRATE = "ring_vibrate"
@@ -222,7 +272,9 @@ class AlarmRingingActivity : ComponentActivity() {
             themeId: String,
             timeLabel: String,
             alarmName: String,
-            audioUri: String? = null
+            audioUri: String? = null,
+            soundSource: SoundSourceType = SoundSourceType.LOCAL_OR_DEFAULT,
+            spotifyUri: String = ""
         ): Intent = Intent(context, AlarmRingingActivity::class.java).apply {
             putExtra(EXTRA_IS_PREVIEW, true)
             putExtra(EXTRA_THEME_ID, themeId)
@@ -230,6 +282,8 @@ class AlarmRingingActivity : ComponentActivity() {
             putExtra(EXTRA_ALARM_NAME, alarmName.ifBlank { "プレビューアラーム" })
             putExtra(EXTRA_SNOOZE_ALLOWED, true)
             putExtra(EXTRA_AUDIO_URI, audioUri)
+            putExtra(EXTRA_SOUND_SOURCE, soundSource.name)
+            putExtra(EXTRA_SPOTIFY_URI, spotifyUri)
         }
     }
 }
@@ -244,8 +298,12 @@ private fun RingingScreenContent(
     isPreview: Boolean,
     overrideImageUri: String?,
     btBanner: String?,
+    playbackStatus: String?,
+    openRadikoAfterDismiss: Boolean,
     previewAudioPlaying: Boolean,
     onTogglePreviewAudio: () -> Unit,
+    onOpenSpotify: () -> Unit,
+    onOpenRadiko: () -> Unit,
     onSnooze: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -282,7 +340,7 @@ private fun RingingScreenContent(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 24.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -312,7 +370,6 @@ private fun RingingScreenContent(
                 )
                 Spacer(Modifier.height(12.dp))
 
-                // テーマアイコンの丸抜きバッジ（設定されている場合）
                 val iconSlot = tokens.preset.iconImage
                 if (iconSlot != null) {
                     Box(
@@ -362,8 +419,34 @@ private fun RingingScreenContent(
                     }
                 }
 
+                if (!playbackStatus.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = tokens.cardSurface.copy(alpha = 0.88f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LibraryMusic,
+                                contentDescription = null,
+                                tint = tokens.primaryAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = playbackStatus,
+                                color = tokens.onCard,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
                 if (!btBanner.isNullOrBlank()) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = tokens.cardSurface.copy(alpha = 0.88f)
@@ -392,8 +475,54 @@ private fun RingingScreenContent(
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 外部アプリ補助ボタン: Spotifyを開く / radikoを開く
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenSpotify,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = tokens.cardSurface.copy(alpha = 0.72f),
+                            contentColor = tokens.onCard
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LibraryMusic,
+                            contentDescription = null,
+                            tint = tokens.primaryAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Spotifyを開く", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenRadiko,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, tokens.secondaryAccent.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = tokens.cardSurface.copy(alpha = 0.72f),
+                            contentColor = tokens.onCard
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Radio,
+                            contentDescription = null,
+                            tint = tokens.secondaryAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("radikoを開く", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+
                 if (isPreview) {
                     OutlinedButton(
                         onClick = onTogglePreviewAudio,
@@ -422,7 +551,7 @@ private fun RingingScreenContent(
                         onClick = onSnooze,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp),
+                            .height(56.dp),
                         shape = RoundedCornerShape(50),
                         border = BorderStroke(1.5.dp, tokens.primaryAccent.copy(alpha = 0.7f)),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -448,7 +577,7 @@ private fun RingingScreenContent(
                     onClick = onDismiss,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp),
+                        .height(62.dp),
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
@@ -461,8 +590,12 @@ private fun RingingScreenContent(
                     )
                     Spacer(Modifier.size(10.dp))
                     Text(
-                        text = if (isPreview) "プレビューを閉じる" else "ストップ",
-                        fontSize = 19.sp,
+                        text = when {
+                            isPreview -> "プレビューを閉じる"
+                            openRadikoAfterDismiss -> "ストップしてradikoを起動"
+                            else -> "ストップ"
+                        },
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }

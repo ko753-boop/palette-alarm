@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -43,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,7 @@ import com.palettealarm.app.theme.LocalAppThemeTokens
 import com.palettealarm.app.ui.MainViewModel
 import com.palettealarm.app.ui.components.CroppedThemeImage
 import com.palettealarm.app.ui.components.ThemeClockDisplay
+import com.palettealarm.app.util.ExternalAppLauncher
 import java.time.Duration
 import java.time.ZonedDateTime
 
@@ -65,6 +68,7 @@ fun HomeScreen(
 ) {
     val snapshot by viewModel.snapshot.collectAsState()
     val tokens = LocalAppThemeTokens.current
+    val context = LocalContext.current
     var selectedGroup by remember { mutableStateOf("すべて") }
 
     val filteredAlarms = remember(snapshot.alarms, selectedGroup) {
@@ -136,29 +140,58 @@ fun HomeScreen(
                                     fontSize = 28.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = tokens.primaryAccent.copy(alpha = 0.18f),
-                                    modifier = Modifier.clickable(onClick = onOpenThemeStudio)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = tokens.elevatedSurface.copy(alpha = 0.9f),
+                                        modifier = Modifier.clickable {
+                                            ExternalAppLauncher.openRadiko(context)
+                                        }
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Palette,
-                                            contentDescription = null,
-                                            tint = tokens.primaryAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = tokens.preset.name,
-                                            color = tokens.onCard,
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Radio,
+                                                contentDescription = "radikoを開く",
+                                                tint = tokens.secondaryAccent,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "radiko",
+                                                color = tokens.onCard,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = tokens.primaryAccent.copy(alpha = 0.18f),
+                                        modifier = Modifier.clickable(onClick = onOpenThemeStudio)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Palette,
+                                                contentDescription = null,
+                                                tint = tokens.primaryAccent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = tokens.preset.name,
+                                                color = tokens.onCard,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }

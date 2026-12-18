@@ -14,3 +14,8 @@
 -keepclasseswithmembers class com.palettealarm.app.data.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Keep Spotify App Remote SDK classes when AAR is placed in app/libs/
+-keep class com.spotify.android.appremote.** { *; }
+-keep class com.spotify.protocol.** { *; }
+-dontwarn com.spotify.**

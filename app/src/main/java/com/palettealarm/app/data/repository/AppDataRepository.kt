@@ -153,6 +153,17 @@ class AppDataRepository(private val context: Context) {
         else current.copy(savedHomeWifiSsids = listOf(clean) + current.savedHomeWifiSsids)
     }
 
+    suspend fun updateSpotifyConfig(
+        config: com.palettealarm.app.data.model.SpotifyAuthConfig
+    ): AppSnapshot = updateSnapshot { current ->
+        current.copy(
+            spotifyConfig = config.copy(
+                clientId = config.clientId.trim(),
+                redirectUri = config.redirectUri.trim()
+            )
+        )
+    }
+
     private fun decodeSnapshot(raw: String?): AppSnapshot {
         if (raw.isNullOrBlank()) return AppSnapshot()
         return runCatching { json.decodeFromString<AppSnapshot>(raw) }

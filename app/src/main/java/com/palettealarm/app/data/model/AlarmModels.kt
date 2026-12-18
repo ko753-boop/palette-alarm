@@ -4,6 +4,12 @@ import kotlinx.serialization.Serializable
 import java.util.UUID
 
 @Serializable
+enum class SoundSourceType(val label: String) {
+    LOCAL_OR_DEFAULT("ローカル音声 / 標準音"),
+    SPOTIFY("Spotify")
+}
+
+@Serializable
 enum class AudioPlayMode(val label: String) {
     FIXED("固定再生"),
     RANDOM("ランダム再生")
@@ -153,6 +159,9 @@ data class AlarmItem(
     val name: String = "",
     val groupName: String = DEFAULT_GROUP_UNASSIGNED,
     val soundEnabled: Boolean = true,
+    val soundSource: SoundSourceType = SoundSourceType.LOCAL_OR_DEFAULT,
+    val spotifyUri: String = "",
+    val spotifyLabel: String = "",
     val audioPlayMode: AudioPlayMode = AudioPlayMode.FIXED,
     val audioFiles: List<AudioFileItem> = emptyList(),
     val selectedAudioId: String? = null,
@@ -167,10 +176,22 @@ data class AlarmItem(
         SnoozeStageSlot(snoozeIndex = 2)
     ),
     val themeId: String? = null,
+    val openRadikoAfterDismiss: Boolean = false,
     val conditions: AlarmConditionConfig = AlarmConditionConfig()
 ) {
     fun soundSummary(): String {
         if (!soundEnabled) return "サイレント"
+        if (soundSource == SoundSourceType.SPOTIFY) {
+            return when {
+                spotifyLabel.isNotBlank() -> "Spotify: $spotifyLabel"
+                spotifyUri.isNotBlank() -> "Spotify ($spotifyUri)"
+                else -> "Spotify（URI未設定 → フォールバック）"
+            }
+        }
+        return localFallbackSoundSummary()
+    }
+
+    fun localFallbackSoundSummary(): String {
         if (audioFiles.isEmpty()) return "端末の標準アラーム音"
         return when (audioPlayMode) {
             AudioPlayMode.RANDOM -> "ランダム (${audioFiles.size}曲)"
