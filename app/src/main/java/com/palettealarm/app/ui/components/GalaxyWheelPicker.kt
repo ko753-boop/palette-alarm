@@ -13,14 +13,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,8 +43,109 @@ import kotlinx.coroutines.flow.filter
 import kotlin.math.abs
 
 /**
+ * ドラムロール型ホイールピッカーの循環インデックス計算ロジック（純粋関数・テスト対象）。
+ */
+object WheelIndexMath {
+
+    const val DEFAULT_CYCLES = 400
+
+    fun itemCount(range: IntRange): Int = (range.last - range.first + 1).coerceAtLeast(1)
+
+    fun virtualCount(range: IntRange, cycles: Int = DEFAULT_CYCLES): Int =
+        itemCount(range) * cycles.coerceAtLeast(1)
+
+    fun initialVirtualIndex(
+        range: IntRange,
+        selectedValue: Int,
+        cycles: Int = DEFAULT_CYCLES
+    ): Int {
+        val count = itemCount(range)
+        val total = virtualCount(range, cycles)
+        val midBase = (total / 2) - Math.floorMod(total / 2, count)
+        val offset = (selectedValue.coerceIn(range.first, range.last) - range.first)
+        return midBase + offset
+    }
+
+    fun valueAtIndex(range: IntRange, virtualIndex: Int): Int {
+        val count = itemCount(range)
+        val offset = Math.floorMod(virtualIndex, count)
+        return range.first + offset
+    }
+
+    /**
+     * 現在表示中の virtualIndex に最も近い、targetValue を表すインデックスを返す。
+     */
+    fun nearestVirtualIndexForValue(
+        range: IntRange,
+        currentIndex: Int,
+        targetValue: Int,
+        cycles: Int = DEFAULT_CYCLES
+    ): Int {
+        val count = itemCount(range)
+        val total = virtualCount(range, cycles)
+        val targetOffset = targetValue.coerceIn(range.first, range.last) - range.first
+        val currentOffset = Math.floorMod(currentIndex, count)
+        var delta = targetOffset - currentOffset
+        if (delta > count / 2) delta -= count
+        if (delta < -count / 2) delta += count
+        val candidate = currentIndex + delta
+        return if (candidate in 0 until total) {
+            candidate
+        } else {
+            initialVirtualIndex(range, targetValue, cycles)
+        }
+    }
+}
+
+/**
+ * ホイールの現在の中央選択値を、保存ボタン押下時など任意のタイミングで同期的に読み取るための状態ホルダ。
+ */
+@Stable
+class GalaxyWheelState(
+    val range: IntRange,
+    val listState: LazyListState,
+    val virtualCount: Int
+) {
+    fun currentCenterIndex(): Int {
+        val layoutInfo = listState.layoutInfo
+        val visible = layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) {
+            return listState.firstVisibleItemIndex
+        }
+        val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
+        return visible.minByOrNull { item ->
+            abs((item.offset + item.size / 2) - viewportCenter)
+        }?.index ?: listState.firstVisibleItemIndex
+    }
+
+    fun currentCenterValue(): Int = WheelIndexMath.valueAtIndex(range, currentCenterIndex())
+}
+
+@Composable
+fun rememberGalaxyWheelState(
+    range: IntRange,
+    initialValue: Int,
+    key: Any? = Unit
+): GalaxyWheelState {
+    val virtualCount = remember(range) { WheelIndexMath.virtualCount(range) }
+    val initialIndex = remember(range, key) {
+        WheelIndexMath.initialVirtualIndex(range, initialValue)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    return remember(range, key, listState) {
+        GalaxyWheelState(
+            range = range,
+            listState = listState,
+            virtualCount = virtualCount
+        )
+    }
+}
+
+/**
  * Galaxy標準時計アプリ(One UI)を忠実に模倣したドラムロール型ホイールピッカー。
- * 中央の数字を大きくくっきり表示し、前後の数字を縮小＋半透明＋3D傾きで立体感を表現します。
+ * - rememberUpdatedState により最新コールバック・最新値のみを参照（クロージャ陳腐化を防止）
+ * - スクロール中だけでなくスナップ完了時 (isScrollInProgress: true -> false) にも中央値を確実に確定
+ * - 外部からの値が現在の中央値と一致している場合は位置リセットを行わない
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -50,6 +154,7 @@ fun GalaxyNumberWheel(
     selectedValue: Int,
     onValueSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    state: GalaxyWheelState = rememberGalaxyWheelState(range = range, initialValue = selectedValue),
     label: String? = null,
     itemHeight: Dp = 58.dp,
     visibleItemCount: Int = 3,
@@ -57,51 +162,58 @@ fun GalaxyNumberWheel(
 ) {
     val tokens = LocalAppThemeTokens.current
     val haptic = LocalHapticFeedback.current
-    val values = remember(range) { range.toList() }
-    val count = values.size
-    val virtualCount = remember(count) { count * 400 }
-    val initialVirtualIndex = remember(count) {
-        val base = (virtualCount / 2) - ((virtualCount / 2) % count)
-        val offset = values.indexOf(selectedValue).coerceAtLeast(0)
-        base + offset
+    val listState = state.listState
+
+    val latestSelectedValue by rememberUpdatedState(selectedValue)
+    val latestOnValueSelected by rememberUpdatedState(onValueSelected)
+
+    val centerIndex by remember(state) {
+        derivedStateOf { state.currentCenterIndex() }
     }
 
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialVirtualIndex)
-    val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
-
-    val centerIndex by remember {
-        derivedStateOf {
-            val layoutInfo = listState.layoutInfo
-            val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
-            layoutInfo.visibleItemsInfo.minByOrNull { item ->
-                abs((item.offset + item.size / 2) - viewportCenter)
-            }?.index ?: listState.firstVisibleItemIndex
-        }
-    }
-
-    LaunchedEffect(listState) {
+    // 1. スクロール中の中央インデックス変化を即座に反映
+    LaunchedEffect(state) {
         snapshotFlow { centerIndex }
             .distinctUntilChanged()
             .filter { it >= 0 }
             .collect { idx ->
-                val value = values[idx % count]
-                if (value != selectedValue) {
+                val value = WheelIndexMath.valueAtIndex(range, idx)
+                if (value != latestSelectedValue) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onValueSelected(value)
+                    latestOnValueSelected(value)
                 }
             }
     }
 
-    // 外部から値がリセットされた場合は該当位置へ同期
-    LaunchedEffect(selectedValue) {
-        val currentVal = values[centerIndex % count]
-        if (currentVal != selectedValue && !listState.isScrollInProgress) {
-            val base = (virtualCount / 2) - ((virtualCount / 2) % count)
-            val offset = values.indexOf(selectedValue).coerceAtLeast(0)
-            listState.scrollToItem(base + offset)
+    // 2. スナップ完了時 (isScrollInProgress == false) にも中央の実表示値を確実に確定
+    LaunchedEffect(state) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { isScrolling -> !isScrolling }
+            .collect {
+                val snappedValue = state.currentCenterValue()
+                if (snappedValue != latestSelectedValue) {
+                    latestOnValueSelected(snappedValue)
+                }
+            }
+    }
+
+    // 3. 外部から selectedValue が明示的に変更された場合のみ最短距離で同期（スクロール中や一致時は動かさない）
+    LaunchedEffect(selectedValue, state) {
+        if (!listState.isScrollInProgress) {
+            val currentVal = state.currentCenterValue()
+            if (currentVal != selectedValue) {
+                val targetIndex = WheelIndexMath.nearestVirtualIndexForValue(
+                    range = range,
+                    currentIndex = state.currentCenterIndex(),
+                    targetValue = selectedValue
+                )
+                listState.scrollToItem(targetIndex)
+            }
         }
     }
 
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
     val totalHeight = itemHeight * visibleItemCount
     val verticalPadding = itemHeight * ((visibleItemCount - 1) / 2)
 
@@ -141,9 +253,9 @@ fun GalaxyNumberWheel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.height(totalHeight)
             ) {
-                items(virtualCount) { index ->
-                    val value = values[index % count]
-                    val distanceFactor by remember {
+                items(state.virtualCount) { index ->
+                    val value = WheelIndexMath.valueAtIndex(range, index)
+                    val distanceFactor by remember(index, listState) {
                         derivedStateOf {
                             val layoutInfo = listState.layoutInfo
                             val info = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
@@ -200,7 +312,9 @@ fun AlarmTimeWheelPicker(
     minute: Int,
     onHourChange: (Int) -> Unit,
     onMinuteChange: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hourState: GalaxyWheelState = rememberGalaxyWheelState(range = 0..23, initialValue = hour),
+    minuteState: GalaxyWheelState = rememberGalaxyWheelState(range = 0..59, initialValue = minute)
 ) {
     val tokens = LocalAppThemeTokens.current
     Row(
@@ -214,6 +328,7 @@ fun AlarmTimeWheelPicker(
             range = 0..23,
             selectedValue = hour,
             onValueSelected = onHourChange,
+            state = hourState,
             itemHeight = 64.dp,
             visibleItemCount = 3,
             centerFontSize = 52.sp,
@@ -230,6 +345,7 @@ fun AlarmTimeWheelPicker(
             range = 0..59,
             selectedValue = minute,
             onValueSelected = onMinuteChange,
+            state = minuteState,
             itemHeight = 64.dp,
             visibleItemCount = 3,
             centerFontSize = 52.sp,

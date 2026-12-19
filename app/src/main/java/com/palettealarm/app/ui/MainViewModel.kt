@@ -50,6 +50,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val editorDraftHolder = AlarmEditorDraftHolder()
+    val editingAlarm: StateFlow<AlarmItem?> = editorDraftHolder.draft
+
     fun refreshPermissions() {
         _permissionStatus.value = PermissionHelper.getStatus(app)
     }
@@ -62,20 +65,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = message
     }
 
+    // --- アラーム編集ドラフト操作 (Single Source of Truth) ---
+
+    fun openNewAlarmEditor() {
+        editorDraftHolder.openNew()
+    }
+
+    fun openExistingAlarmEditor(alarmId: String) {
+        val existing = snapshot.value.alarms.firstOrNull { it.id == alarmId }
+        if (existing != null) {
+            editorDraftHolder.openExisting(existing)
+        } else {
+            editorDraftHolder.openNew()
+        }
+    }
+
+    fun ensureEditingAlarm(alarmId: String?): AlarmItem {
+        val current = editorDraftHolder.draft.value
+        if (current != null) return current
+        val existing = alarmId?.let { id -> snapshot.value.alarms.firstOrNull { it.id == id } }
+        return if (existing != null) {
+            editorDraftHolder.openExisting(existing)
+        } else {
+            editorDraftHolder.openNew()
+        }
+    }
+
+    fun updateEditingAlarmTime(hour: Int? = null, minute: Int? = null) {
+        editorDraftHolder.updateTime(hour = hour, minute = minute)
+    }
+
+    fun updateEditingAlarm(transform: (AlarmItem) -> AlarmItem) {
+        editorDraftHolder.update(transform)
+    }
+
+    fun saveEditingAlarm(finalHour: Int? = null, finalMinute: Int? = null) {
+        val finalized = editorDraftHolder.prepareForSave(finalHour = finalHour, finalMinute = finalMinute)
+            ?: return
+        saveAlarm(finalized)
+        editorDraftHolder.clear()
+    }
+
+    fun discardEditingAlarm() {
+        editorDraftHolder.clear()
+    }
+
     // --- アラーム操作 ---
 
     fun saveAlarm(alarm: AlarmItem) {
         viewModelScope.launch {
-            val saved = alarm.copy(enabled = true)
+            val saved = alarm.copy(
+                hour = alarm.hour.coerceIn(0, 23),
+                minute = alarm.minute.coerceIn(0, 59),
+                enabled = true
+            )
             repo.upsertAlarm(saved)
             val triggerMillis = scheduler.scheduleAlarm(saved)
             if (saved.conditions.homeWifiSsid.isNotBlank()) {
                 repo.rememberHomeWifiSsid(saved.conditions.homeWifiSsid)
             }
             _toastMessage.value = if (triggerMillis != null) {
-                "アラームを保存しました（次回予約済み）"
+                "アラームを保存しました (${saved.formattedTime()}・次回予約済み)"
             } else {
-                "アラームを保存しました"
+                "アラームを保存しました (${saved.formattedTime()})"
             }
         }
     }

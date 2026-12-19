@@ -58,7 +58,6 @@ import androidx.navigation.navArgument
 import com.palettealarm.app.alarm.ActiveRingingSession
 import com.palettealarm.app.alarm.AlarmMediaController
 import com.palettealarm.app.alarm.AlarmNotificationHelper
-import com.palettealarm.app.data.model.AlarmItem
 import com.palettealarm.app.theme.LocalAppThemeTokens
 import com.palettealarm.app.theme.PaletteAlarmTheme
 import com.palettealarm.app.theme.ThemeAmbientBackground
@@ -69,7 +68,6 @@ import com.palettealarm.app.ui.screens.SettingsScreen
 import com.palettealarm.app.ui.screens.ThemeStudioScreen
 import com.palettealarm.app.ui.screens.TimerScreen
 import com.palettealarm.app.util.ExternalAppLauncher
-import java.util.UUID
 
 private enum class TopTab(
     val route: String,
@@ -187,8 +185,14 @@ fun PaletteAlarmNavHost(viewModel: MainViewModel) {
                         composable(TopTab.ALARMS.route) {
                             HomeScreen(
                                 viewModel = viewModel,
-                                onCreateAlarm = { navController.navigate("alarm_editor/new") },
-                                onEditAlarm = { id -> navController.navigate("alarm_editor/$id") },
+                                onCreateAlarm = {
+                                    viewModel.openNewAlarmEditor()
+                                    navController.navigate("alarm_editor/new")
+                                },
+                                onEditAlarm = { id ->
+                                    viewModel.openExistingAlarmEditor(id)
+                                    navController.navigate("alarm_editor/$id")
+                                },
                                 onOpenThemeStudio = { navController.navigate(TopTab.THEMES.route) }
                             )
                         }
@@ -197,16 +201,17 @@ fun PaletteAlarmNavHost(viewModel: MainViewModel) {
                             route = "alarm_editor/{alarmId}",
                             arguments = listOf(navArgument("alarmId") { type = NavType.StringType })
                         ) { entry ->
-                            val alarmId = entry.arguments?.getString("alarmId").orEmpty()
-                            val existing = snapshot.alarms.firstOrNull { it.id == alarmId }
-                            val initial = existing ?: AlarmItem(id = UUID.randomUUID().toString())
+                            val alarmIdArg = entry.arguments?.getString("alarmId").orEmpty()
                             AlarmEditorScreen(
-                                initialAlarm = initial,
+                                alarmIdArg = alarmIdArg,
                                 viewModel = viewModel,
                                 onOpenThemeStudio = { themeId ->
                                     navController.navigate("themes?themeId=$themeId")
                                 },
-                                onCancel = { navController.popBackStack() },
+                                onCancel = {
+                                    viewModel.discardEditingAlarm()
+                                    navController.popBackStack()
+                                },
                                 onSaved = { navController.popBackStack() }
                             )
                         }

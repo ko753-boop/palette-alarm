@@ -73,7 +73,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.palettealarm.app.alarm.AlarmRingingActivity
 import com.palettealarm.app.alarm.AlarmScheduleCalculator
-import com.palettealarm.app.data.model.AlarmItem
 import com.palettealarm.app.data.model.BluetoothAudioBehavior
 import com.palettealarm.app.data.model.ChargingTypeFilter
 import com.palettealarm.app.data.model.ConditionLogic
@@ -83,6 +82,7 @@ import com.palettealarm.app.theme.ThemeAmbientBackground
 import com.palettealarm.app.ui.MainViewModel
 import com.palettealarm.app.ui.components.AlarmTimeWheelPicker
 import com.palettealarm.app.ui.components.PhoneMockupBackgroundPreview
+import com.palettealarm.app.ui.components.rememberGalaxyWheelState
 import com.palettealarm.app.util.ExternalAppLauncher
 import java.time.Instant
 import java.time.ZoneId
@@ -91,28 +91,43 @@ import kotlin.math.roundToInt
 /**
  * Galaxy標準時計アプリ(One UI)を忠実に模倣したアラーム設定画面。
  *
- * 3エリア構成:
- * 1. 上部エリア: 「時 : 分」ドラムロール型ホイールピッカー
- * 2. 中央エリア: 角丸カード内に日付ヘッダー / 曜日バー / 祝日除外 / アラーム名 / サウンド / バイブ / スヌーズ / グループ / アラームの背景 / 鳴動条件
- * 3. 下部エリア: 固定フローティングピルバー（キャンセル | 保存）
+ * 状態管理:
+ * - 編集中の AlarmItem は MainViewModel.editingAlarm (Single Source of Truth) で一元管理し、
+ *   サブダイアログ開閉・再コンポーズ・別画面往復でも hour/minute が初期値 (7:00) へリセットされません。
+ * - 保存押下直前にホイール中央の実表示値 (hourWheelState / minuteWheelState) を同期取得して確定保存します。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AlarmEditorScreen(
-    initialAlarm: AlarmItem,
+    alarmIdArg: String,
     viewModel: MainViewModel,
     onOpenThemeStudio: (String) -> Unit,
     onCancel: () -> Unit,
     onSaved: () -> Unit
 ) {
     val snapshot by viewModel.snapshot.collectAsState()
+    val editingAlarmState by viewModel.editingAlarm.collectAsState()
     val permStatus by viewModel.permissionStatus.collectAsState()
     val testResult by viewModel.conditionTestResult.collectAsState()
     val isTesting by viewModel.isTestingConditions.collectAsState()
     val tokens = LocalAppThemeTokens.current
     val context = LocalContext.current
 
-    var draft by remember(initialAlarm.id) { mutableStateOf(initialAlarm) }
+    // ViewModel 側の単一ドラフトを購読（万一プロセス復元等で未初期化の場合のみ安全に補完）
+    val draft = editingAlarmState ?: remember(alarmIdArg) {
+        viewModel.ensureEditingAlarm(alarmIdArg.takeUnless { it == "new" })
+    }
+
+    val hourWheelState = rememberGalaxyWheelState(
+        range = 0..23,
+        initialValue = draft.hour,
+        key = draft.id
+    )
+    val minuteWheelState = rememberGalaxyWheelState(
+        range = 0..59,
+        initialValue = draft.minute,
+        key = draft.id
+    )
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showSoundDialog by remember { mutableStateOf(false) }
@@ -126,12 +141,14 @@ fun AlarmEditorScreen(
         viewModel.refreshPermissions()
         val probe = viewModel.probeCurrentWifi()
         if (!probe.ssid.isNullOrBlank()) {
-            draft = draft.copy(
-                conditions = draft.conditions.copy(
-                    requireHomeWifiSsid = true,
-                    homeWifiSsid = probe.ssid
+            viewModel.updateEditingAlarm { current ->
+                current.copy(
+                    conditions = current.conditions.copy(
+                        requireHomeWifiSsid = true,
+                        homeWifiSsid = probe.ssid
+                    )
                 )
-            )
+            }
             viewModel.showToast("自宅Wi-Fi「${probe.ssid}」を登録しました")
         }
     }
@@ -154,8 +171,10 @@ fun AlarmEditorScreen(
                 AlarmTimeWheelPicker(
                     hour = draft.hour,
                     minute = draft.minute,
-                    onHourChange = { draft = draft.copy(hour = it) },
-                    onMinuteChange = { draft = draft.copy(minute = it) }
+                    hourState = hourWheelState,
+                    minuteState = minuteWheelState,
+                    onHourChange = { newHour -> viewModel.updateEditingAlarmTime(hour = newHour) },
+                    onMinuteChange = { newMinute -> viewModel.updateEditingAlarmTime(minute = newMinute) }
                 )
                 Spacer(Modifier.height(12.dp))
 
@@ -193,7 +212,7 @@ fun AlarmEditorScreen(
                                         color = tokens.primaryAccent,
                                         fontSize = 11.sp,
                                         modifier = Modifier.clickable {
-                                            draft = draft.copy(specificDateEpochDay = null)
+                                            viewModel.updateEditingAlarm { it.copy(specificDateEpochDay = null) }
                                         }
                                     )
                                 }
@@ -213,15 +232,17 @@ fun AlarmEditorScreen(
                         GalaxyDayOfWeekSelector(
                             selectedDays = draft.repeatDays,
                             onToggleDay = { isoDay ->
-                                val nextDays = if (isoDay in draft.repeatDays) {
-                                    draft.repeatDays - isoDay
-                                } else {
-                                    draft.repeatDays + isoDay
+                                viewModel.updateEditingAlarm { current ->
+                                    val nextDays = if (isoDay in current.repeatDays) {
+                                        current.repeatDays - isoDay
+                                    } else {
+                                        current.repeatDays + isoDay
+                                    }
+                                    current.copy(
+                                        repeatDays = nextDays,
+                                        specificDateEpochDay = if (nextDays.isNotEmpty()) null else current.specificDateEpochDay
+                                    )
                                 }
-                                draft = draft.copy(
-                                    repeatDays = nextDays,
-                                    specificDateEpochDay = if (nextDays.isNotEmpty()) null else draft.specificDateEpochDay
-                                )
                             }
                         )
 
@@ -233,7 +254,9 @@ fun AlarmEditorScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    draft = draft.copy(excludeJapaneseHolidays = !draft.excludeJapaneseHolidays)
+                                    viewModel.updateEditingAlarm {
+                                        it.copy(excludeJapaneseHolidays = !it.excludeJapaneseHolidays)
+                                    }
                                 }
                                 .padding(vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -254,7 +277,9 @@ fun AlarmEditorScreen(
                             }
                             OneUiSwitch(
                                 checked = draft.excludeJapaneseHolidays,
-                                onCheckedChange = { draft = draft.copy(excludeJapaneseHolidays = it) }
+                                onCheckedChange = { enabled ->
+                                    viewModel.updateEditingAlarm { it.copy(excludeJapaneseHolidays = enabled) }
+                                }
                             )
                         }
 
@@ -276,7 +301,9 @@ fun AlarmEditorScreen(
                                 }
                                 BasicTextField(
                                     value = draft.name,
-                                    onValueChange = { draft = draft.copy(name = it) },
+                                    onValueChange = { newName ->
+                                        viewModel.updateEditingAlarm { it.copy(name = newName) }
+                                    },
                                     singleLine = true,
                                     textStyle = TextStyle(
                                         color = tokens.onCard,
@@ -299,7 +326,9 @@ fun AlarmEditorScreen(
                             subtitle = draft.soundSummary(),
                             checked = draft.soundEnabled,
                             onRowClick = { showSoundDialog = true },
-                            onCheckedChange = { draft = draft.copy(soundEnabled = it) }
+                            onCheckedChange = { enabled ->
+                                viewModel.updateEditingAlarm { it.copy(soundEnabled = enabled) }
+                            }
                         )
 
                         HorizontalDivider(color = tokens.divider)
@@ -310,7 +339,9 @@ fun AlarmEditorScreen(
                             subtitle = if (draft.vibrationEnabled) draft.vibrationPattern.label else "OFF",
                             checked = draft.vibrationEnabled,
                             onRowClick = { showVibrationDialog = true },
-                            onCheckedChange = { draft = draft.copy(vibrationEnabled = it) }
+                            onCheckedChange = { enabled ->
+                                viewModel.updateEditingAlarm { it.copy(vibrationEnabled = enabled) }
+                            }
                         )
 
                         HorizontalDivider(color = tokens.divider)
@@ -321,7 +352,9 @@ fun AlarmEditorScreen(
                             subtitle = draft.snoozeSummary(),
                             checked = draft.snoozeEnabled,
                             onRowClick = { showSnoozeDialog = true },
-                            onCheckedChange = { draft = draft.copy(snoozeEnabled = it) }
+                            onCheckedChange = { enabled ->
+                                viewModel.updateEditingAlarm { it.copy(snoozeEnabled = enabled) }
+                            }
                         )
 
                         HorizontalDivider(color = tokens.divider)
@@ -363,7 +396,9 @@ fun AlarmEditorScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    draft = draft.copy(openRadikoAfterDismiss = !draft.openRadikoAfterDismiss)
+                                    viewModel.updateEditingAlarm {
+                                        it.copy(openRadikoAfterDismiss = !it.openRadikoAfterDismiss)
+                                    }
                                 }
                                 .padding(vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -393,7 +428,9 @@ fun AlarmEditorScreen(
                             }
                             OneUiSwitch(
                                 checked = draft.openRadikoAfterDismiss,
-                                onCheckedChange = { draft = draft.copy(openRadikoAfterDismiss = it) }
+                                onCheckedChange = { enabled ->
+                                    viewModel.updateEditingAlarm { it.copy(openRadikoAfterDismiss = enabled) }
+                                }
                             )
                         }
 
@@ -447,7 +484,7 @@ fun AlarmEditorScreen(
                             ) {
                                 FilterChip(
                                     selected = draft.themeId == null,
-                                    onClick = { draft = draft.copy(themeId = null) },
+                                    onClick = { viewModel.updateEditingAlarm { it.copy(themeId = null) } },
                                     label = { Text("全体テーマに連動", fontSize = 12.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = tokens.primaryAccent.copy(alpha = 0.22f),
@@ -457,7 +494,7 @@ fun AlarmEditorScreen(
                                 snapshot.themes.forEach { preset ->
                                     FilterChip(
                                         selected = draft.themeId == preset.id,
-                                        onClick = { draft = draft.copy(themeId = preset.id) },
+                                        onClick = { viewModel.updateEditingAlarm { it.copy(themeId = preset.id) } },
                                         label = { Text(preset.name, fontSize = 12.sp) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = tokens.primaryAccent.copy(alpha = 0.22f),
@@ -537,7 +574,11 @@ fun AlarmEditorScreen(
                             ConditionLogic.entries.forEach { logic ->
                                 FilterChip(
                                     selected = cond.logic == logic,
-                                    onClick = { draft = draft.copy(conditions = cond.copy(logic = logic)) },
+                                    onClick = {
+                                        viewModel.updateEditingAlarm {
+                                            it.copy(conditions = it.conditions.copy(logic = logic))
+                                        }
+                                    },
                                     label = { Text(logic.label, fontSize = 12.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = tokens.primaryAccent.copy(alpha = 0.22f),
@@ -554,8 +595,10 @@ fun AlarmEditorScreen(
                             title = "充電中であること",
                             subtitle = cond.chargingTypeFilter.label,
                             checked = cond.requireCharging,
-                            onCheckedChange = {
-                                draft = draft.copy(conditions = cond.copy(requireCharging = it))
+                            onCheckedChange = { checked ->
+                                viewModel.updateEditingAlarm {
+                                    it.copy(conditions = it.conditions.copy(requireCharging = checked))
+                                }
                             }
                         )
                         if (cond.requireCharging) {
@@ -564,7 +607,9 @@ fun AlarmEditorScreen(
                                     FilterChip(
                                         selected = cond.chargingTypeFilter == filter,
                                         onClick = {
-                                            draft = draft.copy(conditions = cond.copy(chargingTypeFilter = filter))
+                                            viewModel.updateEditingAlarm {
+                                                it.copy(conditions = it.conditions.copy(chargingTypeFilter = filter))
+                                            }
                                         },
                                         label = {
                                             Text(
@@ -587,8 +632,10 @@ fun AlarmEditorScreen(
                             title = "Wi-Fiに接続していること",
                             subtitle = "モバイル回線のみの外出中を除外",
                             checked = cond.requireWifiConnected,
-                            onCheckedChange = {
-                                draft = draft.copy(conditions = cond.copy(requireWifiConnected = it))
+                            onCheckedChange = { checked ->
+                                viewModel.updateEditingAlarm {
+                                    it.copy(conditions = it.conditions.copy(requireWifiConnected = checked))
+                                }
                             }
                         )
 
@@ -597,16 +644,20 @@ fun AlarmEditorScreen(
                             title = "指定した自宅Wi-Fi (SSID) に接続",
                             subtitle = if (cond.homeWifiSsid.isBlank()) "SSID未登録" else "登録SSID: ${cond.homeWifiSsid}",
                             checked = cond.requireHomeWifiSsid,
-                            onCheckedChange = {
-                                draft = draft.copy(conditions = cond.copy(requireHomeWifiSsid = it))
+                            onCheckedChange = { checked ->
+                                viewModel.updateEditingAlarm {
+                                    it.copy(conditions = it.conditions.copy(requireHomeWifiSsid = checked))
+                                }
                             }
                         )
                         if (cond.requireHomeWifiSsid) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = cond.homeWifiSsid,
-                                    onValueChange = {
-                                        draft = draft.copy(conditions = cond.copy(homeWifiSsid = it))
+                                    onValueChange = { ssid ->
+                                        viewModel.updateEditingAlarm {
+                                            it.copy(conditions = it.conditions.copy(homeWifiSsid = ssid))
+                                        }
                                     },
                                     label = { Text("自宅Wi-FiのSSID") },
                                     singleLine = true,
@@ -628,9 +679,9 @@ fun AlarmEditorScreen(
                                             } else {
                                                 val probe = viewModel.probeCurrentWifi()
                                                 if (!probe.ssid.isNullOrBlank()) {
-                                                    draft = draft.copy(
-                                                        conditions = cond.copy(homeWifiSsid = probe.ssid)
-                                                    )
+                                                    viewModel.updateEditingAlarm {
+                                                        it.copy(conditions = it.conditions.copy(homeWifiSsid = probe.ssid))
+                                                    }
                                                     viewModel.showToast("現在のSSID「${probe.ssid}」を登録しました")
                                                 } else {
                                                     viewModel.showToast("Wi-Fi未接続または位置情報サービスがOFFです")
@@ -666,8 +717,10 @@ fun AlarmEditorScreen(
                             title = "画面が消灯していること",
                             subtitle = "スマホを操作中（画面ON）の誤爆を防止",
                             checked = cond.requireScreenOff,
-                            onCheckedChange = {
-                                draft = draft.copy(conditions = cond.copy(requireScreenOff = it))
+                            onCheckedChange = { checked ->
+                                viewModel.updateEditingAlarm {
+                                    it.copy(conditions = it.conditions.copy(requireScreenOff = checked))
+                                }
                             }
                         )
 
@@ -676,8 +729,10 @@ fun AlarmEditorScreen(
                             title = "端末がほぼ静止していること (オプション)",
                             subtitle = "鳴動直前2秒だけ加速度センサーを単発取得し即解除",
                             checked = cond.requireDeviceStill,
-                            onCheckedChange = {
-                                draft = draft.copy(conditions = cond.copy(requireDeviceStill = it))
+                            onCheckedChange = { checked ->
+                                viewModel.updateEditingAlarm {
+                                    it.copy(conditions = it.conditions.copy(requireDeviceStill = checked))
+                                }
                             }
                         )
 
@@ -686,15 +741,19 @@ fun AlarmEditorScreen(
                             title = "周囲が暗いこと (オプション)",
                             subtitle = "鳴動直前に照度センサーを単発取得し ${cond.darkLuxThreshold.roundToInt()} lx 以下で鳴動",
                             checked = cond.requireDarkEnvironment,
-                            onCheckedChange = {
-                                draft = draft.copy(conditions = cond.copy(requireDarkEnvironment = it))
+                            onCheckedChange = { checked ->
+                                viewModel.updateEditingAlarm {
+                                    it.copy(conditions = it.conditions.copy(requireDarkEnvironment = checked))
+                                }
                             }
                         )
                         if (cond.requireDarkEnvironment) {
                             Slider(
                                 value = cond.darkLuxThreshold,
-                                onValueChange = {
-                                    draft = draft.copy(conditions = cond.copy(darkLuxThreshold = it))
+                                onValueChange = { lux ->
+                                    viewModel.updateEditingAlarm {
+                                        it.copy(conditions = it.conditions.copy(darkLuxThreshold = lux))
+                                    }
                                 },
                                 valueRange = 2f..80f,
                                 colors = SliderDefaults.colors(
@@ -714,7 +773,9 @@ fun AlarmEditorScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
-                                        draft = draft.copy(conditions = cond.copy(mismatchAction = action))
+                                        viewModel.updateEditingAlarm {
+                                            it.copy(conditions = it.conditions.copy(mismatchAction = action))
+                                        }
                                     }
                                     .background(
                                         if (cond.mismatchAction == action) tokens.primaryAccent.copy(alpha = 0.14f)
@@ -741,7 +802,9 @@ fun AlarmEditorScreen(
                                 FilterChip(
                                     selected = cond.bluetoothBehavior == behavior,
                                     onClick = {
-                                        draft = draft.copy(conditions = cond.copy(bluetoothBehavior = behavior))
+                                        viewModel.updateEditingAlarm {
+                                            it.copy(conditions = it.conditions.copy(bluetoothBehavior = behavior))
+                                        }
                                     },
                                     label = { Text(behavior.shortLabel, fontSize = 12.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -759,10 +822,14 @@ fun AlarmEditorScreen(
                             )
                             Slider(
                                 value = cond.bluetoothVolumeLimitPercent.toFloat(),
-                                onValueChange = {
-                                    draft = draft.copy(
-                                        conditions = cond.copy(bluetoothVolumeLimitPercent = it.roundToInt())
-                                    )
+                                onValueChange = { limit ->
+                                    viewModel.updateEditingAlarm {
+                                        it.copy(
+                                            conditions = it.conditions.copy(
+                                                bluetoothVolumeLimitPercent = limit.roundToInt()
+                                            )
+                                        )
+                                    }
                                 },
                                 valueRange = 10f..70f,
                                 colors = SliderDefaults.colors(
@@ -848,7 +915,13 @@ fun AlarmEditorScreen(
                             .weight(1f)
                             .fillMaxSize()
                             .clickable {
-                                viewModel.saveAlarm(draft)
+                                // 保存直前にホイール中央の実表示値を同期取得して確定保存する
+                                val finalHour = hourWheelState.currentCenterValue()
+                                val finalMinute = minuteWheelState.currentCenterValue()
+                                viewModel.saveEditingAlarm(
+                                    finalHour = finalHour,
+                                    finalMinute = finalMinute
+                                )
                                 onSaved()
                             },
                         contentAlignment = Alignment.Center
@@ -878,10 +951,12 @@ fun AlarmEditorScreen(
                             val localDate = Instant.ofEpochMilli(selectedMillis)
                                 .atZone(ZoneId.of("UTC"))
                                 .toLocalDate()
-                            draft = draft.copy(
-                                specificDateEpochDay = localDate.toEpochDay(),
-                                repeatDays = emptySet()
-                            )
+                            viewModel.updateEditingAlarm {
+                                it.copy(
+                                    specificDateEpochDay = localDate.toEpochDay(),
+                                    repeatDays = emptySet()
+                                )
+                            }
                         }
                         showDatePicker = false
                     }
@@ -906,16 +981,18 @@ fun AlarmEditorScreen(
             volumePercent = draft.volumePercent,
             onImportAudio = { uri -> viewModel.importAudioFile(uri) },
             onSave = { source, spUri, spLabel, files, selectedId, mode, vol ->
-                draft = draft.copy(
-                    soundSource = source,
-                    spotifyUri = spUri,
-                    spotifyLabel = spLabel,
-                    audioFiles = files,
-                    selectedAudioId = selectedId,
-                    audioPlayMode = mode,
-                    volumePercent = vol,
-                    soundEnabled = true
-                )
+                viewModel.updateEditingAlarm { current ->
+                    current.copy(
+                        soundSource = source,
+                        spotifyUri = spUri,
+                        spotifyLabel = spLabel,
+                        audioFiles = files,
+                        selectedAudioId = selectedId,
+                        audioPlayMode = mode,
+                        volumePercent = vol,
+                        soundEnabled = true
+                    )
+                }
                 showSoundDialog = false
             },
             onDismiss = { showSoundDialog = false }
@@ -926,7 +1003,9 @@ fun AlarmEditorScreen(
         VibrationSettingsDialog(
             currentPattern = draft.vibrationPattern,
             onSelect = { pattern ->
-                draft = draft.copy(vibrationPattern = pattern, vibrationEnabled = true)
+                viewModel.updateEditingAlarm {
+                    it.copy(vibrationPattern = pattern, vibrationEnabled = true)
+                }
                 showVibrationDialog = false
             },
             onDismiss = { showVibrationDialog = false }
@@ -940,12 +1019,14 @@ fun AlarmEditorScreen(
             snoozeSlots = draft.snoozeSlots,
             availableThemes = snapshot.themes,
             onSave = { interval, count, slots ->
-                draft = draft.copy(
-                    snoozeIntervalMinutes = interval,
-                    snoozeMaxCount = count,
-                    snoozeSlots = slots,
-                    snoozeEnabled = true
-                )
+                viewModel.updateEditingAlarm {
+                    it.copy(
+                        snoozeIntervalMinutes = interval,
+                        snoozeMaxCount = count,
+                        snoozeSlots = slots,
+                        snoozeEnabled = true
+                    )
+                }
                 showSnoozeDialog = false
             },
             onDismiss = { showSnoozeDialog = false }
@@ -957,7 +1038,7 @@ fun AlarmEditorScreen(
             groups = snapshot.alarmGroups,
             selectedGroup = draft.groupName,
             onSelect = { group ->
-                draft = draft.copy(groupName = group)
+                viewModel.updateEditingAlarm { it.copy(groupName = group) }
                 showGroupDialog = false
             },
             onAddGroup = { viewModel.addAlarmGroup(it) },
