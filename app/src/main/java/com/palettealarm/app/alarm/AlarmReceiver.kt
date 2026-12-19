@@ -333,7 +333,9 @@ class AlarmReceiver : BroadcastReceiver() {
         )
 
         val ringingIntent = Intent(context, AlarmRingingActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(AlarmRingingActivity.EXTRA_ALARM_ID, id)
             putExtra(AlarmRingingActivity.EXTRA_ALARM_NAME, name)
             putExtra(AlarmRingingActivity.EXTRA_TIME_LABEL, timeLabel)
@@ -354,13 +356,45 @@ class AlarmReceiver : BroadcastReceiver() {
             putExtra(AlarmRingingActivity.EXTRA_IS_PREVIEW, false)
         }
 
+        // 1. 最優先: 音声再生開始よりも先に、停止/スヌーズアクション付き最大優先度通知を発行する
         AlarmNotificationHelper.showRingingFullScreenNotification(
             context = context,
             fullScreenIntent = ringingIntent,
             title = if (isTimer) "タイマー終了: $name" else "$timeLabel $name",
-            subtitle = btBanner ?: if (snoozeCount > 0) "スヌーズ ${snoozeCount}回目" else "タップしてアラーム画面を開く"
+            subtitle = btBanner ?: if (snoozeCount > 0) "スヌーズ ${snoozeCount}回目 — タップまたは下のボタンで停止" else "タップして全画面表示 / 下のボタンから即停止",
+            alarmId = id,
+            snoozeCount = snoozeCount,
+            isTimer = isTimer,
+            snoozeAllowed = snoozeAllowed,
+            openRadikoAfterDismiss = openRadikoAfterDismiss
         )
 
+        // 2. 排他制御付きで鳴動セッションを開始（全画面ActivityがOSに制限されても音・停止導線が維持される）
+        val snapshotForAuth = repo.getSnapshot()
+        AlarmMediaController.startSession(
+            context = context.applicationContext,
+            session = ActiveRingingSession(
+                alarmId = id,
+                alarmName = name,
+                timeLabel = timeLabel,
+                isTimer = isTimer,
+                snoozeCount = snoozeCount,
+                snoozeAllowed = snoozeAllowed,
+                openRadikoAfterDismiss = openRadikoAfterDismiss,
+                soundSource = soundSource,
+                spotifyUri = spotifyUri,
+                fallbackAudioUri = audioUri,
+                volumePercent = effectiveVolume,
+                isPreview = false,
+                ringingIntent = ringingIntent
+            ),
+            playAudio = playAudio,
+            spotifyAuthConfig = snapshotForAuth.spotifyConfig,
+            vibrate = effectiveVibrate,
+            vibrationPattern = vibrationPattern
+        )
+
+        // 3. FullScreenIntent に加えて直接起動も試行（ロック画面・フォアグラウンド許可環境向け）
         runCatching { context.startActivity(ringingIntent) }
     }
 

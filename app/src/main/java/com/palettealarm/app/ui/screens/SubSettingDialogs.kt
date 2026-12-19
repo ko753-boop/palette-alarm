@@ -215,7 +215,13 @@ fun SoundSettingsDialog(
                             Text(
                                 text = buildString {
                                     append("Spotifyアプリ: ${if (spotifyInstalled) "検出済み" else "未インストール"} / ")
-                                    append("App Remote SDK: ${if (sdkBundled) "配置済み" else "未配置 (Intent起動+フォールバック)"}")
+                                    append(
+                                        if (sdkBundled) {
+                                            "App Remote SDK: 配置済み（直接再生・失敗時のみローカル切替）"
+                                        } else {
+                                            "App Remote SDK: 未配置（起動成功時はSpotifyへ引き継ぎ・二重再生防止のためローカル音は鳴らしません）"
+                                        }
+                                    )
                                 },
                                 color = tokens.secondaryText,
                                 fontSize = 11.sp
@@ -238,7 +244,7 @@ fun SoundSettingsDialog(
 
                     HorizontalDivider(color = tokens.divider)
                     Text(
-                        text = "フォールバック用ローカル音声（オフライン・認証失敗・5秒タイムアウト時に自動再生）",
+                        text = "フォールバック用ローカル音声（オフライン・未インストール・起動失敗・5秒タイムアウト時のみ排他切替）",
                         color = tokens.primaryAccent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold

@@ -182,7 +182,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 Text(
                     text = buildString {
                         append("• Spotify (com.spotify.music): ${if (spotifyInstalled) "インストール済み" else "未インストール"}\n")
-                        append("• Spotify App Remote SDK (AAR): ${if (spotifySdkInstalled) "検出済み（直接制御OK）" else "未配置（Intent起動 + フォールバック）"}\n")
+                        append("• Spotify App Remote SDK (AAR): ${if (spotifySdkInstalled) "検出済み（直接再生・失敗時のみローカル切替）" else "未配置（Spotify起動成功時は引き継ぎ／失敗時のみローカル音声）"}\n")
                         append("• radiko (jp.radiko.Player): ${if (radikoInstalled) "インストール済み" else "未インストール"}")
                     },
                     color = tokens.secondaryText,

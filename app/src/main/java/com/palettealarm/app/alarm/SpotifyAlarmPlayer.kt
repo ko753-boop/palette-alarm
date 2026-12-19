@@ -1,12 +1,15 @@
 package com.palettealarm.app.alarm
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import com.palettealarm.app.BuildConfig
 import com.palettealarm.app.data.model.SpotifyAuthConfig
@@ -19,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
@@ -41,13 +45,19 @@ object SpotifyCredentialsResolver {
 }
 
 sealed interface SpotifyPlayResult {
+    /** Spotify App Remote SDK 経由で直接再生開始に成功（ローカル音声は鳴らさない） */
     data class Playing(val statusMessage: String) : SpotifyPlayResult
-    data class FallbackRequired(val reason: String, val launchedIntent: Boolean = false) : SpotifyPlayResult
+
+    /** Intent 起動で外部 Spotify アプリへの引き渡しに成功（二重再生防止のためローカル音声は鳴らさない） */
+    data class ExternalHandoff(val statusMessage: String) : SpotifyPlayResult
+
+    /** 接続失敗・未インストール・オフライン・5秒タイムアウト等によりローカル音声フォールバックが必要 */
+    data class FallbackRequired(val reason: String) : SpotifyPlayResult
 }
 
 /**
  * Spotify App Remote SDK (AAR) への依存を分離するためのブリッジインターフェース。
- * AAR 未配置でもコンパイルエラーを起こさず、安全に Intent 起動 + フォールバックへ切り替えられます。
+ * AAR 未配置でもコンパイルエラーを起こさず、安全に Intent 起動またはフォールバックへ切り替えられます。
  */
 interface SpotifyRemoteBridge {
     val isSdkAvailable: Boolean
@@ -65,7 +75,8 @@ interface SpotifyRemoteBridge {
 
 /**
  * app/libs/ に Spotify App Remote SDK の AAR が配置されている場合に使用される実装。
- * リフレクションで公式 SDK クラスを呼び出すため、AAR 未配置時でもコンパイル可能です。
+ * タイムアウト・キャンセル後に遅延して到着した onConnected コールバックは即座に切断し、
+ * フォールバック音声との二重再生を防ぎます。
  */
 class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
 
@@ -94,9 +105,16 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
             return SpotifyPlayResult.FallbackRequired("Spotify Client ID 未設定")
         }
 
+        val cancelledOrTimedOut = AtomicBoolean(false)
+
         val outcome = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<SpotifyPlayResult> { cont ->
+                cont.invokeOnCancellation {
+                    cancelledOrTimedOut.set(true)
+                    pauseAndDisconnect(context)
+                }
                 mainHandler.post {
+                    if (cancelledOrTimedOut.get()) return@post
                     try {
                         val appRemoteClass = Class.forName(CLASS_SPOTIFY_APP_REMOTE)
                         val builderClass = Class.forName(CLASS_CONNECTION_PARAMS_BUILDER)
@@ -115,6 +133,13 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
                             when (method.name) {
                                 "onConnected" -> {
                                     val remote = args?.firstOrNull()
+                                    if (cancelledOrTimedOut.get()) {
+                                        // タイムアウト／停止後に遅延到着した接続は即切断（二重再生防止）
+                                        if (remote != null) {
+                                            disconnectRemoteImmediately(remote)
+                                        }
+                                        return@newProxyInstance null
+                                    }
                                     activeAppRemote = remote
                                     if (remote == null) {
                                         if (cont.isActive) {
@@ -127,18 +152,29 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
                                                 ?.getMethod("play", String::class.java)
                                                 ?.invoke(playerApi, spotifyUri)
 
-                                            // 再生リクエストエラー時のコールバックもフック
-                                            attachErrorCallbackIfAvailable(callResult) { errMsg ->
-                                                if (cont.isActive) {
-                                                    cont.resume(
-                                                        SpotifyPlayResult.FallbackRequired("Spotify再生エラー: $errMsg")
-                                                    )
+                                            val attached = attachPlayCallbacks(
+                                                callResult = callResult,
+                                                onSuccess = {
+                                                    if (cancelledOrTimedOut.get()) {
+                                                        pauseAndDisconnect(context)
+                                                    } else if (cont.isActive) {
+                                                        cont.resume(SpotifyPlayResult.Playing("Spotify App Remote で再生中"))
+                                                    }
+                                                },
+                                                onError = { errMsg ->
+                                                    pauseAndDisconnect(context)
+                                                    if (cont.isActive) {
+                                                        cont.resume(
+                                                            SpotifyPlayResult.FallbackRequired("Spotify再生エラー: $errMsg")
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                            if (cont.isActive) {
+                                            )
+                                            if (!attached && cont.isActive) {
                                                 cont.resume(SpotifyPlayResult.Playing("Spotify App Remote で再生中"))
                                             }
                                         } catch (t: Throwable) {
+                                            pauseAndDisconnect(context)
                                             if (cont.isActive) {
                                                 cont.resume(
                                                     SpotifyPlayResult.FallbackRequired(
@@ -181,6 +217,7 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
         }
 
         return outcome ?: run {
+            cancelledOrTimedOut.set(true)
             pauseAndDisconnect(context)
             SpotifyPlayResult.FallbackRequired("Spotify接続タイムアウト (${timeoutMs / 1000}秒)")
         }
@@ -189,6 +226,10 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
     override fun pauseAndDisconnect(context: Context) {
         val remote = activeAppRemote ?: return
         activeAppRemote = null
+        disconnectRemoteImmediately(remote)
+    }
+
+    private fun disconnectRemoteImmediately(remote: Any) {
         mainHandler.post {
             runCatching {
                 val playerApi = remote.javaClass.getMethod("getPlayerApi").invoke(remote)
@@ -201,11 +242,26 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
         }
     }
 
-    private fun attachErrorCallbackIfAvailable(callResult: Any?, onError: (String) -> Unit) {
-        if (callResult == null) return
-        runCatching {
+    private fun attachPlayCallbacks(
+        callResult: Any?,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ): Boolean {
+        if (callResult == null) return false
+        return runCatching {
+            val resultCallbackClass = Class.forName(CLASS_RESULT_CALLBACK)
             val errorCallbackClass = Class.forName(CLASS_ERROR_CALLBACK)
-            val proxy = Proxy.newProxyInstance(
+
+            val resultProxy = Proxy.newProxyInstance(
+                resultCallbackClass.classLoader,
+                arrayOf(resultCallbackClass)
+            ) { _, method, _ ->
+                if (method.name == "onResult") {
+                    onSuccess()
+                }
+                null
+            }
+            val errorProxy = Proxy.newProxyInstance(
                 errorCallbackClass.classLoader,
                 arrayOf(errorCallbackClass)
             ) { _, method, args ->
@@ -215,8 +271,11 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
                 }
                 null
             }
-            callResult.javaClass.getMethod("setErrorCallback", errorCallbackClass).invoke(callResult, proxy)
-        }
+
+            callResult.javaClass.getMethod("setResultCallback", resultCallbackClass).invoke(callResult, resultProxy)
+            callResult.javaClass.getMethod("setErrorCallback", errorCallbackClass).invoke(callResult, errorProxy)
+            true
+        }.getOrDefault(false)
     }
 
     companion object {
@@ -224,14 +283,17 @@ class ReflectiveSpotifyAppRemoteBridge : SpotifyRemoteBridge {
         private const val CLASS_CONNECTION_PARAMS = "com.spotify.android.appremote.api.ConnectionParams"
         private const val CLASS_CONNECTION_PARAMS_BUILDER = "com.spotify.android.appremote.api.ConnectionParams\$Builder"
         private const val CLASS_CONNECTION_LISTENER = "com.spotify.android.appremote.api.Connector\$ConnectionListener"
+        private const val CLASS_RESULT_CALLBACK = "com.spotify.protocol.client.CallResult\$ResultCallback"
         private const val CLASS_ERROR_CALLBACK = "com.spotify.protocol.client.CallResult\$ErrorCallback"
     }
 }
 
 /**
- * Spotify App Remote SDK (AAR) が未配置の場合に使用される安全フォールバック実装。
- * Spotify がインストール済みなら URI 指定で外部アプリ起動を試行しつつ、
- * 確実にアラームを鳴らすためフォールバックローカル音声への切り替えを指示します。
+ * Spotify App Remote SDK (AAR) 未配置 / Client ID 未設定時に使用される Intent 引き渡し実装。
+ *
+ * 二重再生防止仕様:
+ * - Spotify 公式アプリの起動に成功した場合は ExternalHandoff を返し、ローカル音声は鳴らしません。
+ * - 起動に失敗した場合のみ FallbackRequired を返し、ローカル音声へ切り替えます。
  */
 class IntentFallbackSpotifyBridge : SpotifyRemoteBridge {
 
@@ -245,28 +307,30 @@ class IntentFallbackSpotifyBridge : SpotifyRemoteBridge {
         timeoutMs: Long
     ): SpotifyPlayResult {
         val launched = ExternalAppLauncher.openSpotify(context, spotifyUri)
-        val reason = if (launched) {
-            "Spotify SDK (AAR) 未配置のため Spotify を Intent 起動し、フォールバック音声を併用再生します"
+        return if (launched) {
+            SpotifyPlayResult.ExternalHandoff(
+                "Spotifyアプリへ引き継ぎました（二重再生防止のためローカル音声は停止中）"
+            )
         } else {
-            "Spotify SDK (AAR) 未配置・起動不可のためフォールバック音声へ切替"
+            SpotifyPlayResult.FallbackRequired(
+                "Spotifyアプリを起動できなかったためフォールバック音声で再生します"
+            )
         }
-        return SpotifyPlayResult.FallbackRequired(reason = reason, launchedIntent = launched)
     }
 
     override fun pauseAndDisconnect(context: Context) {
-        // 外部起動された Spotify へ一時停止メディアキーを安全に送信
-        sendMediaPauseKey(context)
+        requestPauseForExternalSpotify(context)
     }
 }
 
 /**
  * Spotify アラーム再生を統括するプレイヤー。
- * - ネットワーク・インストール・Client ID・5秒タイムアウトを検証
- * - いずれかで失敗した場合は即座にフォールバック音声コールバックを実行
- * - 停止時は SDK pause/disconnect とメディア一時停止指示を送出
+ * 排他制御は呼び出し元 (AlarmMediaController) の AudioExclusionStateMachine と連携し、
+ * Spotify とローカル音声が同時に鳴ることを確実に防ぎます。
  */
 object SpotifyAlarmPlayer {
 
+    private const val TAG = "SpotifyAlarmPlayer"
     const val DEFAULT_TIMEOUT_MS = 5_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -275,7 +339,7 @@ object SpotifyAlarmPlayer {
     private val sdkBridge: SpotifyRemoteBridge = ReflectiveSpotifyAppRemoteBridge()
     private val intentFallbackBridge: SpotifyRemoteBridge = IntentFallbackSpotifyBridge()
     private var lastUsedBridge: SpotifyRemoteBridge? = null
-    private var spotifyPlaybackAttempted: Boolean = false
+    private var spotifyAttemptActive: Boolean = false
 
     fun isAppRemoteSdkInstalled(): Boolean = sdkBridge.isSdkAvailable
 
@@ -285,6 +349,8 @@ object SpotifyAlarmPlayer {
         savedAuthConfig: SpotifyAuthConfig,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         onStatusChanged: (String) -> Unit = {},
+        onSpotifyPlaying: (String) -> Unit,
+        onSpotifyExternalHandoff: (String) -> Unit,
         onFallbackToLocal: (String) -> Unit
     ) {
         stopPlayback(context)
@@ -318,13 +384,13 @@ object SpotifyAlarmPlayer {
             intentFallbackBridge
         }
         lastUsedBridge = bridge
-        spotifyPlaybackAttempted = true
+        spotifyAttemptActive = true
 
         onStatusChanged(
             if (bridge.isSdkAvailable) {
                 "Spotify App Remote へ接続中 (${timeoutMs / 1000}秒タイムアウト)..."
             } else {
-                "Spotify SDK未配置のため Intent連携 + フォールバック音声で起動中..."
+                "Spotifyアプリを起動中..."
             }
         )
 
@@ -336,11 +402,19 @@ object SpotifyAlarmPlayer {
                 spotifyUri = parsed.canonicalUri,
                 timeoutMs = timeoutMs
             )
+            Log.i(TAG, "Spotify playback attempt result=$result")
             when (result) {
                 is SpotifyPlayResult.Playing -> {
                     onStatusChanged(result.statusMessage)
+                    onSpotifyPlaying(result.statusMessage)
+                }
+                is SpotifyPlayResult.ExternalHandoff -> {
+                    onStatusChanged(result.statusMessage)
+                    onSpotifyExternalHandoff(result.statusMessage)
                 }
                 is SpotifyPlayResult.FallbackRequired -> {
+                    // フォールバック開始前に必ず Spotify 側を停止・切断する
+                    stopPlayback(context)
                     onStatusChanged(result.reason)
                     onFallbackToLocal(result.reason)
                 }
@@ -352,12 +426,11 @@ object SpotifyAlarmPlayer {
         activeJob?.cancel()
         activeJob = null
         val ctx = context?.applicationContext
-        if (ctx != null && spotifyPlaybackAttempted) {
+        if (ctx != null && spotifyAttemptActive) {
             runCatching { lastUsedBridge?.pauseAndDisconnect(ctx) }
-            // SDK未接続時やIntent起動時にも確実に止まるようメディア一時停止キーを補助送信
-            sendMediaPauseKey(ctx)
+            requestPauseForExternalSpotify(ctx)
         }
-        spotifyPlaybackAttempted = false
+        spotifyAttemptActive = false
         lastUsedBridge = null
     }
 
@@ -369,11 +442,30 @@ object SpotifyAlarmPlayer {
     }
 }
 
-private fun sendMediaPauseKey(context: Context) {
+/**
+ * 外部起動された Spotify に対して、AudioFocus の一時取得（相手に AUDIOFOCUS_LOSS を通知）と
+ * MEDIA_PAUSE キー送信を組み合わせて可能な限り確実に再生を一時停止します。
+ */
+private fun requestPauseForExternalSpotify(context: Context) {
     runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val now = SystemClock.uptimeMillis()
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+
+        val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setOnAudioFocusChangeListener { }
+            .build()
+        audioManager.requestAudioFocus(focusRequest)
+        Handler(Looper.getMainLooper()).postDelayed(
+            { runCatching { audioManager.abandonAudioFocusRequest(focusRequest) } },
+            250L
+        )
     }
 }

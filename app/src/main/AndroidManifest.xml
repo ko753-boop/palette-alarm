@@ -80,7 +80,6 @@
         <!-- ロック画面対応の全画面アラーム・タイマー鳴動アクティビティ -->
         <activity
             android:name=".alarm.AlarmRingingActivity"
-            android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleInstance"
             android:screenOrientation="portrait"
@@ -91,6 +90,11 @@
         <!-- AlarmManager から設定時刻に1回だけ呼び出されるレシーバー -->
         <receiver
             android:name=".alarm.AlarmReceiver"
+            android:exported="false" />
+
+        <!-- 通知センターの「停止」「スヌーズ」ボタン用レシーバー -->
+        <receiver
+            android:name=".alarm.AlarmActionReceiver"
             android:exported="false" />
 
         <!-- 端末再起動・時刻変更・権限変更時のアラーム再登録レシーバー -->
